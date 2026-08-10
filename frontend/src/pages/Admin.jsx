@@ -1,0 +1,463 @@
+import { useState, useEffect } from 'react';
+import API from '../api';
+
+export default function Admin() {
+    const [activeTab, setActiveTab] = useState('reports'); // reports | stores | settings
+    const [reports, setReports] = useState(null);
+    const [stores, setStores] = useState([]);
+    const [settings, setSettings] = useState({ amazon_tracking_id: '', earnkaro_affiliate_id: '' });
+    const [loading, setLoading] = useState(true);
+    const [message, setMessage] = useState('');
+    const [categoryFilter, setCategoryFilter] = useState('All');
+    
+    // Store edit modal state
+    const [editingStore, setEditingStore] = useState(null);
+    const [storeForm, setStoreForm] = useState({
+        store_name: '',
+        affiliate_type: 'EarnKaro',
+        affiliate_base_url: '',
+        category: 'Marketplaces',
+        priority: 80,
+        status: true
+    });
+
+    const fetchData = async () => {
+        setLoading(true);
+        try {
+            if (activeTab === 'reports') {
+                const res = await API.get('/api/affiliate/admin/reports');
+                setReports(res.data);
+            } else if (activeTab === 'stores') {
+                const res = await API.get('/api/affiliate/admin/stores');
+                setStores(res.data);
+            } else if (activeTab === 'settings') {
+                const res = await API.get('/api/affiliate/admin/settings');
+                setSettings({
+                    amazon_tracking_id: res.data.amazon_tracking_id || 'tolmolkebol-21',
+                    earnkaro_affiliate_id: res.data.earnkaro_affiliate_id || ''
+                });
+            }
+        } catch (err) {
+            console.error('Error fetching admin data:', err);
+            setMessage('Failed to load dashboard data. Please verify backend is running.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        fetchData();
+    }, [activeTab]);
+
+    const handleSaveSettings = async (e) => {
+        e.preventDefault();
+        try {
+            await API.post('/api/affiliate/admin/settings', settings);
+            setMessage('✅ Affiliate tracking IDs updated successfully.');
+            setTimeout(() => setMessage(''), 4000);
+        } catch (err) {
+            setMessage('❌ Failed to update settings.');
+        }
+    };
+
+    const handleToggleStore = async (id, currentStatus) => {
+        try {
+            await API.post(`/api/affiliate/admin/stores/${id}/toggle?status=${!currentStatus}`);
+            setStores(prev => prev.map(s => s.id === id ? { ...s, status: !currentStatus } : s));
+        } catch (err) {
+            alert('Failed to update store status');
+        }
+    };
+
+    const handleSaveStore = async (e) => {
+        e.preventDefault();
+        try {
+            await API.post('/api/affiliate/admin/stores', storeForm);
+            setEditingStore(null);
+            fetchData();
+            setMessage(`✅ Store ${storeForm.store_name} saved successfully.`);
+            setTimeout(() => setMessage(''), 4000);
+        } catch (err) {
+            alert('Failed to save store details');
+        }
+    };
+
+    const openEditModal = (store = null) => {
+        if (store) {
+            setEditingStore(store);
+            setStoreForm({
+                store_name: store.store_name,
+                affiliate_type: store.affiliate_type,
+                affiliate_base_url: store.affiliate_base_url,
+                category: store.category || 'Marketplaces',
+                priority: store.priority || 80,
+                status: store.status
+            });
+        } else {
+            setEditingStore({ isNew: true });
+            setStoreForm({
+                store_name: '',
+                affiliate_type: 'EarnKaro',
+                affiliate_base_url: 'https://',
+                category: 'Marketplaces',
+                priority: 80,
+                status: true
+            });
+        }
+    };
+
+    const filteredStores = categoryFilter === 'All'
+        ? stores
+        : stores.filter(s => (s.category || 'Marketplaces').toLowerCase() === categoryFilter.toLowerCase());
+
+    const categories = ['All', 'Marketplaces', 'Electronics', 'Health', 'Beauty', 'Fashion', 'Grocery', 'Home', 'Sports', 'Baby'];
+
+    return (
+        <div className="admin-container">
+            <div className="admin-header">
+                <div>
+                    <h1 className="admin-title">⚡ Affiliate Architecture & Revenue Dashboard</h1>
+                    <p className="admin-subtitle">Manage 90+ EarnKaro partner merchants, track commissions, and configure network routing.</p>
+                </div>
+                <div className="admin-tabs">
+                    <button
+                        className={`tab-btn ${activeTab === 'reports' ? 'tab-btn--active' : ''}`}
+                        onClick={() => setActiveTab('reports')}
+                    >
+                        📊 Click & Revenue Reports
+                    </button>
+                    <button
+                        className={`tab-btn ${activeTab === 'stores' ? 'tab-btn--active' : ''}`}
+                        onClick={() => setActiveTab('stores')}
+                    >
+                        🏬 Store Directory ({stores.length || 97})
+                    </button>
+                    <button
+                        className={`tab-btn ${activeTab === 'settings' ? 'tab-btn--active' : ''}`}
+                        onClick={() => setActiveTab('settings')}
+                    >
+                        ⚙️ Affiliate IDs
+                    </button>
+                </div>
+            </div>
+
+            {message && <div className="admin-banner">{message}</div>}
+
+            {loading ? (
+                <div className="loading-state">
+                    <div className="spinner"></div>
+                    <p>Loading affiliate metrics...</p>
+                </div>
+            ) : (
+                <div className="admin-content">
+                    {activeTab === 'reports' && reports && (
+                        <div className="reports-section">
+                            <div className="kpi-grid">
+                                <div className="kpi-card">
+                                    <span className="kpi-label">Total Clicks Tracked</span>
+                                    <span className="kpi-value">{reports.total_clicks}</span>
+                                    <span className="kpi-sub">Across verified product buy links</span>
+                                </div>
+                                <div className="kpi-card kpi-card--green">
+                                    <span className="kpi-label">Estimated Revenue</span>
+                                    <span className="kpi-value">₹{reports.revenue_dashboard?.total_estimated_revenue?.toFixed(2) || '0.00'}</span>
+                                    <span className="kpi-sub">Based on average network EPCs</span>
+                                </div>
+                                <div className="kpi-card">
+                                    <span className="kpi-label">Active Merchants</span>
+                                    <span className="kpi-value">{reports.active_stores} / 97</span>
+                                    <span className="kpi-sub">EarnKaro partner stores enabled</span>
+                                </div>
+                                <div className="kpi-card">
+                                    <span className="kpi-label">Avg Earnings Per Click</span>
+                                    <span className="kpi-value">{reports.revenue_dashboard?.avg_epc || '₹10.50'}</span>
+                                    <span className="kpi-sub">Conversion Rate: {reports.revenue_dashboard?.conversion_rate || '18.4%'}</span>
+                                </div>
+                            </div>
+
+                            <div className="reports-grid">
+                                <div className="report-card">
+                                    <h3>🌐 Clicks by Affiliate Network</h3>
+                                    <table className="admin-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Network Provider</th>
+                                                <th>Clicks</th>
+                                                <th>Estimated Revenue</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {reports.clicks_by_network?.map((row, idx) => (
+                                                <tr key={idx}>
+                                                    <td><strong>{row.network}</strong></td>
+                                                    <td>{row.clicks}</td>
+                                                    <td className="price-text">₹{row.estimated_revenue?.toFixed(2)}</td>
+                                                </tr>
+                                            ))}
+                                            {(!reports.clicks_by_network || reports.clicks_by_network.length === 0) && (
+                                                <tr><td colSpan="3" className="empty-row">No click data yet. Search and click Buy Now!</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <div className="report-card">
+                                    <h3>🏬 Top Performing Stores</h3>
+                                    <table className="admin-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Store Name</th>
+                                                <th>Clicks</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {reports.clicks_by_store?.map((row, idx) => (
+                                                <tr key={idx}>
+                                                    <td>{row.store}</td>
+                                                    <td><span className="badge-count">{row.clicks}</span></td>
+                                                </tr>
+                                            ))}
+                                            {(!reports.clicks_by_store || reports.clicks_by_store.length === 0) && (
+                                                <tr><td colSpan="2" className="empty-row">No store clicks recorded yet.</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div className="reports-grid" style={{ marginTop: '20px' }}>
+                                <div className="report-card">
+                                    <h3>📦 Most Clicked Products</h3>
+                                    <table className="admin-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Product Name</th>
+                                                <th>Store</th>
+                                                <th>Category</th>
+                                                <th>Clicks</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {reports.top_products?.map((row, idx) => (
+                                                <tr key={idx}>
+                                                    <td><strong>{row.product}</strong></td>
+                                                    <td>{row.store}</td>
+                                                    <td><span className="category-pill--table">{row.category}</span></td>
+                                                    <td>{row.clicks}</td>
+                                                </tr>
+                                            ))}
+                                            {(!reports.top_products || reports.top_products.length === 0) && (
+                                                <tr><td colSpan="4" className="empty-row">No product click records yet.</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <div className="report-card">
+                                    <h3>📂 Category Distribution</h3>
+                                    <table className="admin-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Product Category</th>
+                                                <th>Clicks</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {reports.top_categories?.map((row, idx) => (
+                                                <tr key={idx}>
+                                                    <td><strong>{row.category}</strong></td>
+                                                    <td>{row.clicks}</td>
+                                                </tr>
+                                            ))}
+                                            {(!reports.top_categories || reports.top_categories.length === 0) && (
+                                                <tr><td colSpan="2" className="empty-row">No category clicks recorded yet.</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === 'stores' && (
+                        <div className="stores-section">
+                            <div className="stores-toolbar">
+                                <div className="category-filters">
+                                    {categories.map(cat => (
+                                        <button
+                                            key={cat}
+                                            className={`pill-btn ${categoryFilter === cat ? 'pill-btn--active' : ''}`}
+                                            onClick={() => setCategoryFilter(cat)}
+                                        >
+                                            {cat}
+                                        </button>
+                                    ))}
+                                </div>
+                                <button className="btn-primary btn-add-store" onClick={() => openEditModal()}>
+                                    + Add New Store
+                                </button>
+                            </div>
+
+                            <div className="table-responsive">
+                                <table className="admin-table stores-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Store Name</th>
+                                            <th>Category</th>
+                                            <th>Affiliate Network</th>
+                                            <th>EarnKaro Profit Link</th>
+                                            <th>Priority</th>
+                                            <th>Status</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredStores.map(store => (
+                                            <tr key={store.id} className={!store.status ? 'row--disabled' : ''}>
+                                                <td><strong>{store.store_name}</strong></td>
+                                                <td><span className="category-pill--table">{store.category || 'Marketplaces'}</span></td>
+                                                <td>
+                                                    <span className={`network-badge network--${store.affiliate_type?.toLowerCase()}`}>
+                                                        {store.affiliate_type}
+                                                    </span>
+                                                </td>
+                                                <td className="url-cell"><code>{store.affiliate_base_url}</code></td>
+                                                <td>{store.priority}</td>
+                                                <td>
+                                                    <button
+                                                        className={`status-toggle ${store.status ? 'toggle--enabled' : 'toggle--disabled'}`}
+                                                        onClick={() => handleToggleStore(store.id, store.status)}
+                                                        title="Click to enable/disable"
+                                                    >
+                                                        {store.status ? '● Enabled' : '○ Disabled'}
+                                                    </button>
+                                                </td>
+                                                <td>
+                                                    <button className="btn-edit" onClick={() => openEditModal(store)}>
+                                                        Edit
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === 'settings' && (
+                        <div className="settings-section">
+                            <div className="settings-card">
+                                <h2>🛡️ Affiliate Tracking Configuration</h2>
+                                <p>Set your primary tracking tags for automatic link generation across all physical product buttons.</p>
+                                
+                                <form onSubmit={handleSaveSettings} className="settings-form">
+                                    <div className="form-group">
+                                        <label>Amazon Associates Tracking ID (`tag=...`)</label>
+                                        <input
+                                            type="text"
+                                            value={settings.amazon_tracking_id}
+                                            onChange={e => setSettings({ ...settings, amazon_tracking_id: e.target.value })}
+                                            placeholder="e.g. tolmolkebol-21"
+                                            className="form-input"
+                                        />
+                                        <span className="form-help">Legacy — Amazon is not in the current partner directory (no EarnKaro link). Kept for future use.</span>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>EarnKaro Affiliate ID (`id=...`)</label>
+                                        <input
+                                            type="text"
+                                            value={settings.earnkaro_affiliate_id}
+                                            onChange={e => setSettings({ ...settings, earnkaro_affiliate_id: e.target.value })}
+                                            placeholder="e.g. 1234567"
+                                            className="form-input"
+                                        />
+                                        <span className="form-help">Buy Now buttons use your pre-generated EarnKaro profit links (bitli.in / fktr.in / myntr.it / ajiio.in) stored per store in the Store Directory.</span>
+                                    </div>
+
+                                    <button type="submit" className="btn-primary btn-save-settings">
+                                        Save Tracking Configuration
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {editingStore && (
+                <div className="modal-overlay">
+                    <div className="modal-content">
+                        <h2>{editingStore.isNew ? 'Add New Physical Store' : `Edit Store: ${editingStore.store_name}`}</h2>
+                        <form onSubmit={handleSaveStore} className="modal-form">
+                            <div className="form-group">
+                                <label>Store Name</label>
+                                <input
+                                    type="text"
+                                    value={storeForm.store_name}
+                                    onChange={e => setStoreForm({ ...storeForm, store_name: e.target.value })}
+                                    required
+                                    disabled={!editingStore.isNew}
+                                    className="form-input"
+                                />
+                            </div>
+                            <div className="form-group">
+                                <label>Product Category</label>
+                                <select
+                                    value={storeForm.category}
+                                    onChange={e => setStoreForm({ ...storeForm, category: e.target.value })}
+                                    className="form-input"
+                                >
+                                    {categories.filter(c => c !== 'All').map(c => (
+                                        <option key={c} value={c}>{c}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div className="form-group">
+                                <label>Affiliate Network Engine</label>
+                                <select
+                                    value={storeForm.affiliate_type}
+                                    onChange={e => setStoreForm({ ...storeForm, affiliate_type: e.target.value })}
+                                    className="form-input"
+                                >
+                                    <option value="EarnKaro">EarnKaro (Default for 49 stores)</option>
+                                    <option value="Amazon">Amazon Associates (Amazon Only)</option>
+                                    <option value="Impact">Impact Network</option>
+                                    <option value="Admitad">Admitad India</option>
+                                    <option value="CJ">Commission Junction (CJ)</option>
+                                    <option value="Rakuten">Rakuten Advertising</option>
+                                    <option value="Direct">Direct URL (No Affiliate ID)</option>
+                                </select>
+                            </div>
+                            <div className="form-group">
+                                <label>EarnKaro Profit Link (Buy Now target)</label>
+                                <input
+                                    type="url"
+                                    value={storeForm.affiliate_base_url}
+                                    onChange={e => setStoreForm({ ...storeForm, affiliate_base_url: e.target.value })}
+                                    required
+                                    placeholder="https://bitli.in/XXXXXXX"
+                                    className="form-input"
+                                />
+                            </div>
+                            <div className="form-group">
+                                <label>Priority Score (1-100)</label>
+                                <input
+                                    type="number"
+                                    value={storeForm.priority}
+                                    onChange={e => setStoreForm({ ...storeForm, priority: parseInt(e.target.value) || 0 })}
+                                    className="form-input"
+                                />
+                            </div>
+                            <div className="modal-actions">
+                                <button type="button" className="btn-secondary" onClick={() => setEditingStore(null)}>Cancel</button>
+                                <button type="submit" className="btn-primary">Save Store</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

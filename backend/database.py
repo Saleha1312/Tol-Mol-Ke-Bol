@@ -1,21 +1,31 @@
-import os
-from motor.motor_asyncio import AsyncIOMotorClient
-from dotenv import load_dotenv
+import json
+from insforge_client import get_client
 
-load_dotenv()
+async def get_cached_search(query: str):
+    client = get_client()
+    result = await client.select(
+        "search_cache",
+        columns="results",
+        filters={"query": f"eq.{query}"},
+        limit=1,
+    )
+    if result["error"] or not result["data"]:
+        return None
+    row = result["data"]
+    if isinstance(row, list) and len(row) > 0:
+        raw = row[0].get("results")
+        if isinstance(raw, str):
+            return json.loads(raw)
+        return raw
+    return None
 
-MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
-DB_NAME = os.getenv("DB_NAME", "tol_mol_ke_bol")
 
-client = AsyncIOMotorClient(MONGODB_URI)
-db = client[DB_NAME]
-
-# Collections
-users_collection = db["users"]
-search_cache = db["search_cache"]
-
-
-async def init_indexes():
-    await users_collection.create_index("email", unique=True)
-    await search_cache.create_index("query", unique=True)
-    await search_cache.create_index("cached_at", expireAfterSeconds=3600)  # TTL: 1 hour
+async def set_cached_search(query: str, results: list):
+    client = get_client()
+    await client.upsert(
+        "search_cache",
+        records=[{
+            "query": query,
+            "results": json.dumps(results),
+        }],
+    )

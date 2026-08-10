@@ -1,27 +1,20 @@
 import os
 import re
 import asyncio
-from urllib.parse import quote, urlparse
-from typing import List, Optional
-from datetime import datetime, timezone
+from urllib.parse import quote, urlparse, unquote, parse_qs
+from typing import List, Optional, Dict, Any
 
-import httpx
-from fastapi import FastAPI, Query, Depends
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from dotenv import load_dotenv
+import httpx  # pyrefly: ignore [missing-import]
+from fastapi import FastAPI, HTTPException, Query  # pyrefly: ignore [missing-import]
+from fastapi.middleware.cors import CORSMiddleware  # pyrefly: ignore [missing-import]
+from pydantic import BaseModel  # pyrefly: ignore [missing-import]
+from dotenv import load_dotenv  # pyrefly: ignore [missing-import]
 
-from auth import router as auth_router, get_current_user
-from database import search_cache, init_indexes
+from database import get_cached_search, set_cached_search
 
 load_dotenv()
 
-app = FastAPI(title="Tol Mol Ke Bol - Grocery Price Comparison API")
-
-
-@app.on_event("startup")
-async def startup():
-    await init_indexes()
+app = FastAPI(title="Tol Mol Ke Bol - Product Price Comparison API")
 
 # ── CORS ────────────────────────────────────────────────
 # In production, FRONTEND_URL should be set to the Vercel domain.
@@ -51,13 +44,45 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── Register auth routes ────────────────────────────────
-app.include_router(auth_router)
+# ── Auth endpoints migrated to InsForge BaaS ─────────────────
+from affiliate import router as affiliate_router
+app.include_router(affiliate_router, prefix="/api/affiliate", tags=["Affiliate"])
 
-# ── Config ──────────────────────────────────────────────
+# ── Config & Forbidden Blocklists ─────────────────────────────────
 SERPAPI_KEY = os.getenv("SERPAPI_API_KEY", "")
 
-TARGET_STORES = ["amazon", "flipkart", "bigbasket", "blinkit", "instamart", "swiggy"]
+# Mandate: TOL MOL KE BOL compares physical consumer products only.
+# Ban all integrations, displays, and searches for financial, travel, digital, or service merchants.
+FORBIDDEN_KEYWORDS = {
+    "bank", "banking", "credit card", "debit card", "forex card", "rupay", "diners club",
+    "loan", "personal loan", "home loan", "car loan", "emi", "mortgage", "overdraft", "payday",
+    "finance", "tax filing", "itr", "insurance", "term plan", "lic", "health insurance", "motor insurance",
+    "hotel", "resort", "oyo", "booking.com", "agoda", "airbnb", "flight", "air ticket", "airline",
+    "indigo", "air india", "spicejet", "vistara", "cleartrip", "goibibo", "easemytrip", "travel package",
+    "holiday package", "cab rental", "uber", "ola", "astrology", "horoscope", "kundli", "astrotalk",
+    "recharge", "prepaid plan", "postpaid bill", "dth recharge", "education", "course", "degree",
+    "byjus", "unacademy", "udemy", "coursera", "upgrad", "coaching", "saas", "software subscription",
+    "erp", "crm", "hosting", "web hosting", "server hosting", "cloud server", "hostinger", "bluehost",
+    "domain registration", "domain name", "godaddy", "namecheap", "digital service", "seo service",
+    "web development", "graphic design", "investment platform", "p2p lending", "chit fund",
+    "stock trading", "demat account", "zerodha", "groww", "upstox", "angelone", "mutual fund", "sip"
+}
+
+FORBIDDEN_DOMAINS = {
+    "policybazaar.com", "makemytrip.com", "hdfcbank.com", "icicibank.com", "sbi.co.in",
+    "zerodha.com", "groww.in", "upstox.com", "godaddy.com", "hostinger.in", "astrotalk.com",
+    "byjus.com", "unacademy.com", "clear.in", "easemytrip.com", "goibibo.com", "cleartrip.com"
+}
+
+# Authorized merchants = ONLY stores with a pre-generated EarnKaro affiliate
+# link. The catalog is the single source of truth (backend/stores_catalog.py).
+from stores_catalog import (
+    TARGET_STORES,
+    STORE_CATEGORIES,
+    STORE_DISPLAY_NAMES,
+    STORE_URLS,
+    STORE_ALIASES,
+)
 
 # Noise words to strip from product titles for cleaner store search queries
 NOISE_PATTERN = re.compile(
@@ -72,19 +97,9 @@ NOISE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Store-specific search URL templates
-STORE_URLS = {
-    "amazon": "https://www.amazon.in/s?k={q}",
-    "flipkart": "https://www.flipkart.com/search?q={q}",
-    "bigbasket": "https://www.bigbasket.com/ps/?q={q}",
-    "blinkit": "https://blinkit.com/s/?q={q}",
-    "instamart": "https://www.swiggy.com/instamart/search?q={q}",
-    "swiggy": "https://www.swiggy.com/instamart/search?q={q}",
-}
-
 
 def clean_product_title(title: str) -> str:
-    """Strip noise from SerpAPI product titles to get a clean search query."""
+    """Strip noise from product titles to get a clean search query."""
     cleaned = NOISE_PATTERN.sub("", title)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if len(cleaned) > 60:
@@ -92,23 +107,166 @@ def clean_product_title(title: str) -> str:
     return cleaned
 
 
-def build_store_link(source: str, title: str, original_link: str) -> str:
+def build_store_link(store_key: str, title: str, original_link: str) -> str:
     """Build a direct search URL for the store, using a cleaned product title."""
-    source_lower = source.lower()
-    for store_key, url_template in STORE_URLS.items():
-        if store_key in source_lower:
-            query = clean_product_title(title)
-            return url_template.format(q=quote(query))
+    url_template = STORE_URLS.get(store_key, "")
+    if url_template and "{q}" in url_template:
+        query = clean_product_title(title)
+        return url_template.format(q=quote(query))
+    elif url_template:
+        return url_template
     return original_link or ""
 
 
-def detect_store(title: str, source: str) -> Optional[str]:
-    """Detect which target store a product belongs to."""
-    combined = f"{title} {source}".lower()
-    for store in TARGET_STORES:
-        if store in combined:
-            return store
+def unwrap_direct_url(url: str) -> str:
+    """Unwrap direct store product URLs from Google redirect or tracking parameters."""
+    if not url:
+        return ""
+    if "://" not in url:
+        return url
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    
+    # If it's a google redirect or search link
+    if "google." in hostname:
+        qs = parse_qs(parsed.query)
+        for param in ["url", "q", "adurl", "target_url", "url_"]:
+            val = qs.get(param, [])
+            if val:
+                target = val[0]
+                if target.startswith("http://") or target.startswith("https://"):
+                    return target
+    return url
+
+
+def detect_store_key(title: str, source: str) -> Optional[str]:
+    """Detect which authorized store a product belongs to."""
+    normalized_source = re.sub(r"[^a-z0-9]", "", source.lower())
+    if not normalized_source:
+        return None
+    for store_key in TARGET_STORES:
+        for alias in STORE_ALIASES[store_key]:
+            if len(alias) <= 3:
+                if normalized_source == alias:
+                    return store_key
+            elif alias in normalized_source:
+                return store_key
     return None
+
+
+def detect_store_from_hostname(hostname_or_url: str) -> Optional[str]:
+    """Detect which authorized store a URL or hostname belongs to."""
+    if not hostname_or_url:
+        return None
+    url = unwrap_direct_url(hostname_or_url)
+    if "://" in url:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+    else:
+        hostname = hostname_or_url.lower()
+    
+    if not hostname or any(fd in hostname for fd in FORBIDDEN_DOMAINS):
+        return None
+    host_parts = set(hostname.split("."))
+    normalized_host = re.sub(r"[^a-z0-9]", "", hostname)
+    for store_key in TARGET_STORES:
+        for alias in STORE_ALIASES[store_key]:
+            if len(alias) <= 3:
+                if alias in host_parts:
+                    return store_key
+            elif alias in normalized_host:
+                return store_key
+    return None
+
+
+def is_forbidden_query(query: str) -> bool:
+    """Check if query relates to forbidden categories (financial, travel, saas, digital, hosting, education, etc.)."""
+    q_lower = query.lower().strip()
+    for kw in FORBIDDEN_KEYWORDS:
+        if re.search(rf"\b{re.escape(kw)}[a-z]*\b", q_lower) or kw in q_lower:
+            return True
+    return False
+
+
+def is_direct_product_url(url: str, store_key: str) -> bool:
+    """Check if URL is a direct product page (not a search results page)."""
+    if not url:
+        return False
+    unwrapped = unwrap_direct_url(url)
+    parsed = urlparse(unwrapped)
+    hostname = (parsed.hostname or "").lower()
+    path = parsed.path.lower()
+    
+    detected = detect_store_from_hostname(hostname)
+    if not detected or detected != store_key:
+        return False
+
+    search_patterns = ["/search", "/s?", "catalogsearch", "/listing", "/category"]
+    for pattern in search_patterns:
+        if pattern in path:
+            return False
+    
+    if path in ("", "/", "/search"):
+        return False
+    
+    return True
+
+
+def get_default_image(store_key: str) -> str:
+    """Get a default product image placeholder when thumbnail is unavailable."""
+    return "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&h=400&fit=crop"
+
+
+async def resolve_immersive_store_data(
+    client: httpx.AsyncClient,
+    items: List[dict],
+) -> Dict[int, Dict[str, Any]]:
+    """Fetch google_immersive_product tokens in parallel to extract direct store URLs, live prices, and images."""
+    try:
+        tasks = []
+        item_indices = []
+
+        for i, item in enumerate(items[:15]):  # Process top items for optimal speed
+            token_url = item.get("serpapi_immersive_product_api")
+            if token_url:
+                parsed = urlparse(token_url)
+                qs = parse_qs(parsed.query)
+                token = qs.get("page_token", [""])[0]
+                if token and SERPAPI_KEY:
+                    tasks.append(
+                        client.get(
+                            "https://serpapi.com/search.json",
+                            params={
+                                "engine": "google_immersive_product",
+                                "page_token": token,
+                                "api_key": SERPAPI_KEY,
+                            },
+                            timeout=8.0,
+                        )
+                    )
+                    item_indices.append(i)
+
+        if not tasks:
+            return {}
+
+        responses = await asyncio.gather(*tasks, return_exceptions=True)
+        resolved = {}
+
+        for idx, resp in zip(item_indices, responses):
+            if isinstance(resp, Exception) or getattr(resp, "status_code", 0) != 200:
+                continue
+            try:
+                pr = resp.json().get("product_results", {})
+                resolved[idx] = {
+                    "stores": pr.get("stores", []),
+                    "thumbnails": pr.get("thumbnails", []),
+                }
+            except Exception:
+                continue
+
+        return resolved
+    except Exception:
+        return {}
 
 
 class Product(BaseModel):
@@ -116,89 +274,38 @@ class Product(BaseModel):
     price: float
     price_display: str
     store: str
+    category: str
     image: str
     link: str
-
-
-# ── Mock data fallback ──────────────────────────────────
-def fetch_mock_data(query: str) -> List[dict]:
-    """Return mock products with search URLs that go to query-specific results."""
-    q = quote(query)
-    return [
-        {
-            "title": f"{query} - 1kg Premium Pack",
-            "price": 120.50,
-            "price_display": "₹120.50",
-            "store": "Amazon.in",
-            "image": "https://images.unsplash.com/photo-1542838132-92c53300491e?w=300&h=300&fit=crop",
-            "link": f"https://www.amazon.in/s?k={q}",
-        },
-        {
-            "title": f"{query} Fresh Organic",
-            "price": 115.00,
-            "price_display": "₹115.00",
-            "store": "Flipkart",
-            "image": "https://images.unsplash.com/photo-1596040033229-a9821ebd058d?w=300&h=300&fit=crop",
-            "link": f"https://www.flipkart.com/search?q={q}",
-        },
-        {
-            "title": f"{query} - Economy 500g",
-            "price": 89.00,
-            "price_display": "₹89.00",
-            "store": "BigBasket",
-            "image": "https://images.unsplash.com/photo-1559181567-c3190ca9959b?w=300&h=300&fit=crop",
-            "link": f"https://www.bigbasket.com/ps/?q={q}",
-        },
-        {
-            "title": f"{query} Gold Premium 2kg",
-            "price": 245.00,
-            "price_display": "₹245.00",
-            "store": "Amazon.in",
-            "image": "https://images.unsplash.com/photo-1590779033100-9f60a05a013d?w=300&h=300&fit=crop",
-            "link": f"https://www.amazon.in/s?k={q}",
-        },
-        {
-            "title": f"{query} Organic Special",
-            "price": 175.00,
-            "price_display": "₹175.00",
-            "store": "Flipkart",
-            "image": "https://images.unsplash.com/photo-1610832958506-aa56368176cf?w=300&h=300&fit=crop",
-            "link": f"https://www.flipkart.com/search?q={q}",
-        },
-        {
-            "title": f"{query} Quick Delivery",
-            "price": 99.00,
-            "price_display": "₹99.00",
-            "store": "Blinkit",
-            "image": "https://images.unsplash.com/photo-1604719312566-8912e9227c6a?w=300&h=300&fit=crop",
-            "link": f"https://blinkit.com/s/?q={q}",
-        },
-        {
-            "title": f"{query} Express Delivery",
-            "price": 110.00,
-            "price_display": "₹110.00",
-            "store": "Swiggy Instamart",
-            "image": "https://images.unsplash.com/photo-1579113800032-c38bd7635818?w=300&h=300&fit=crop",
-            "link": f"https://www.swiggy.com/instamart/search?q={q}",
-        },
-    ]
+    affiliate_link: Optional[str] = None
 
 
 # ── Routes ──────────────────────────────────────────────
 @app.get("/")
 def health_check():
-    return {"status": "ok", "service": "Tol Mol Ke Bol API"}
+    return {"status": "ok", "service": "Tol Mol Ke Bol API", "mandate": "Physical consumer products only"}
 
 
 @app.get("/search", response_model=List[Product])
-async def search_groceries(q: str = Query(..., min_length=1, max_length=200, description="Query for groceries")):
+async def search_groceries(
+    q: str = Query(..., min_length=1, max_length=200, description="Query for physical consumer products"),
+    category: Optional[str] = Query(None, description="Optional category filter")
+):
     q = q.strip()
+    
+    # 1. Enforce strict mandate banning financial, travel, digital, and service queries
+    if is_forbidden_query(q):
+        raise HTTPException(
+            status_code=400,
+            detail="Tol Mol Ke Bol strictly compares physical consumer products. Banking, credit cards, loans, travel, insurance, hosting, and digital services are not supported."
+        )
+
     if not SERPAPI_KEY:
-        results = fetch_mock_data(q)
+        results = []
     else:
-        cached = await search_cache.find_one({"query": q})
-        if cached:
-            results = cached["results"]
+        cached_results = await get_cached_search(q)
+        if cached_results:
+            results = cached_results
         else:
             params = {
                 "engine": "google_shopping",
@@ -210,84 +317,139 @@ async def search_groceries(q: str = Query(..., min_length=1, max_length=200, des
             try:
                 async with httpx.AsyncClient(timeout=15.0) as client:
                     res = await client.get("https://serpapi.com/search", params=params)
-            except (httpx.ConnectError, httpx.TimeoutException):
+                    if res.status_code != 200:
+                        return []
+                    data = res.json()
+                    shopping_results = data.get("shopping_results", [])
+                    inline_results = data.get("inline_shopping_results", [])
+
+                    try:
+                        immersive_data = await resolve_immersive_store_data(client, shopping_results)
+                    except Exception:
+                        immersive_data = {}
+            except Exception:
                 return []
 
-            if res.status_code != 200:
-                return []
-
-            data = res.json()
-            shopping_results = data.get("shopping_results", [])
-            inline_results = data.get("inline_shopping_results", [])
-
-            # Build a map of direct links from inline results (these have actual store URLs)
             direct_links = {}
             for item in inline_results:
-                link = item.get("link", "")
+                link = unwrap_direct_url(item.get("link", ""))
                 if not link:
                     continue
                 parsed = urlparse(link)
-                hostname = parsed.hostname or ""
-                for store in TARGET_STORES:
-                    if store in hostname:
-                        direct_links[store] = link
-                        break
+                store_key = detect_store_from_hostname(parsed.hostname or "")
+                if store_key:
+                    direct_links[store_key] = link
 
             seen = set()
             results = []
 
-            for item in shopping_results:
+            for i, item in enumerate(shopping_results):
                 title = item.get("title", "")
                 source = item.get("source", "")
+                imm_info = immersive_data.get(i)
 
-                store = detect_store(title, source)
-                if not store:
-                    continue
+                # Collect potential store offers for this item
+                offers_to_process = []
 
-                price_val = item.get("extracted_price")
-                if price_val is None:
-                    price_str = item.get("price", "")
-                    price_clean = re.sub(r"[^\d.]", "", price_str)
-                    try:
-                        price_val = float(price_clean) if price_clean else 0.0
-                    except ValueError:
-                        price_val = 0.0
-
-                if price_val <= 0:
-                    continue
-
-                # Deduplicate by title + store
-                dedup_key = f"{title.lower()}_{store}"
-                if dedup_key in seen:
-                    continue
-                seen.add(dedup_key)
-
-                # Use direct link if available, otherwise build store search URL
-                product_link = direct_links.get(store, "")
-                if not product_link:
-                    product_link = build_store_link(source, title, item.get("product_link", ""))
-
-                price_display = item.get("price", f"₹{price_val:.2f}")
-
-                results.append(
-                    {
-                        "title": title,
+                # 1. Main seller on SerpAPI item
+                main_key = detect_store_key(title, source)
+                if main_key:
+                    price_val = item.get("extracted_price")
+                    if price_val is None:
+                        price_str = item.get("price", "")
+                        price_clean = re.sub(r"[^\d.]", "", price_str)
+                        try:
+                            price_val = float(price_clean) if price_clean else 0.0
+                        except ValueError:
+                            price_val = 0.0
+                    original_link = unwrap_direct_url(item.get("link") or item.get("product_link", ""))
+                    offers_to_process.append({
+                        "store_key": main_key,
+                        "source": source,
                         "price": float(price_val),
-                        "price_display": price_display,
-                        "store": source,
-                        "image": item.get("thumbnail", ""),
-                        "link": product_link,
-                    }
-                )
+                        "link": original_link,
+                    })
 
-            await search_cache.update_one(
-                {"query": q},
-                {"$set": {"results": results, "cached_at": datetime.now(timezone.utc)}},
-                upsert=True,
-            )
+                # 2. Additional store offers from immersive product details
+                if imm_info and imm_info.get("stores"):
+                    for s in imm_info["stores"]:
+                        s_name = s.get("name", "")
+                        s_key = detect_store_key(title, s_name)
+                        if s_key:
+                            s_link = unwrap_direct_url(s.get("link", ""))
+                            s_price = s.get("extracted_price")
+                            try:
+                                s_price_val = float(s_price) if s_price else 0.0
+                            except (ValueError, TypeError):
+                                s_price_val = 0.0
+
+                            offers_to_process.append({
+                                "store_key": s_key,
+                                "source": s_name,
+                                "price": s_price_val,
+                                "link": s_link,
+                            })
+
+                # Image resolution for this item
+                image_url = ""
+                if imm_info and imm_info.get("thumbnails"):
+                    first_img = imm_info["thumbnails"][0]
+                    if isinstance(first_img, str) and first_img:
+                        image_url = first_img
+                    elif isinstance(first_img, dict) and first_img.get("link"):
+                        image_url = first_img["link"]
+
+                if not image_url:
+                    image_url = item.get("thumbnail", "") or item.get("serpapi_thumbnail", "") or ""
+
+                # Process all collected target store offers
+                for offer in offers_to_process:
+                    sk = offer["store_key"]
+                    pv = offer["price"]
+                    if pv <= 0:
+                        continue
+
+                    store_display = STORE_DISPLAY_NAMES.get(sk, offer["source"])
+                    cat_display = STORE_CATEGORIES.get(sk, "Marketplaces")
+
+                    dedup_key = f"{title.lower()}_{store_display}"
+                    if dedup_key in seen:
+                        continue
+                    seen.add(dedup_key)
+
+                    off_link = offer["link"]
+                    if off_link and is_direct_product_url(off_link, sk):
+                        product_link = off_link
+                    elif direct_links.get(sk):
+                        product_link = direct_links[sk]
+                    else:
+                        product_link = build_store_link(sk, title, off_link)
+
+                    price_display = f"₹{pv:,.2f}".rstrip('0').rstrip('.') if pv == int(pv) else f"₹{pv:,.2f}"
+                    img_final = image_url or get_default_image(sk)
+
+                    results.append({
+                        "title": title,
+                        "price": float(pv),
+                        "price_display": price_display,
+                        "store": store_display,
+                        "category": cat_display,
+                        "image": img_final,
+                        "link": product_link,
+                    })
+
+            if not results:
+                results = []
+            else:
+                await set_cached_search(q, results)
+
+    # Filter by category if requested (`All` -> no filter)
+    if category and isinstance(category, str) and category.lower() != "all":
+        results = [r for r in results if r["category"].lower() == category.lower()]
 
     results = sorted(results, key=lambda x: x["price"])
     return results
+
 
 
 # ── Price verification (scrape actual store pages) ──────
@@ -306,11 +468,32 @@ PRICE_PATTERNS = {
         re.compile(r'class="a-price-whole"[^>]*>([\d,]+)'),
         re.compile(r'id="priceblock_ourprice"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
         re.compile(r'"priceAmount"\s*:\s*([\d,.]+)'),
+        re.compile(r'class="a-price"[^>]*>.*?(\d[\d,]+\.?\d*)', re.DOTALL),
+        re.compile(r'data-asin-price="([\d,.]+)"'),
     ],
     "flipkart": [
         re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
         re.compile(r'class="_30jeq3"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
         re.compile(r'class="_16FRkO"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
+        re.compile(r'"sellingPrice"\s*:\s*([\d,.]+)'),
+        re.compile(r'"finalPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "myntra": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="product-discountedPrice"[^>]*>.*?(\d[\d,]*)', re.DOTALL),
+        re.compile(r'class="product-price"[^>]*>.*?(\d[\d,]*)', re.DOTALL),
+        re.compile(r'"discountedPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "ajio": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="price-original"[^>]*>.*?(\d[\d,]*)', re.DOTALL),
+        re.compile(r'class="price-sale"[^>]*>.*?(\d[\d,]*)', re.DOTALL),
+        re.compile(r'"offerPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "croma": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="price"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
+        re.compile(r'"sellingPrice"\s*:\s*([\d,.]+)'),
     ],
     "bigbasket": [
         re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
@@ -330,17 +513,32 @@ PRICE_PATTERNS = {
         re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
         re.compile(r'"mrp"\s*:\s*"?([\d,]+\.?\d*)"?'),
     ],
+    "healthkart": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="product-price"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
+        re.compile(r'"sellingPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "decathlon": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="price"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
+        re.compile(r'"salesPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "meesho": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="sc-eDPEul"[^>]*>.*?(\d[\d,]*)', re.DOTALL),
+        re.compile(r'"discountedPrice"\s*:\s*([\d,.]+)'),
+    ],
+    "tatacliq": [
+        re.compile(r'"price"\s*:\s*"?([\d,]+\.?\d*)"?'),
+        re.compile(r'class="final-price"[^>]*>.*?(\d[\d,]*\.?\d*)', re.DOTALL),
+        re.compile(r'"offerPrice"\s*:\s*([\d,.]+)'),
+    ],
 }
 
 
 def extract_store_from_url(url: str) -> Optional[str]:
     """Detect which store a URL belongs to."""
-    hostname = urlparse(url).hostname or ""
-    hostname = hostname.lower()
-    for store in TARGET_STORES:
-        if store in hostname:
-            return store
-    return None
+    return detect_store_from_hostname(urlparse(url).hostname or "")
 
 
 def extract_price_from_html(html: str, store: str) -> Optional[float]:
@@ -368,7 +566,7 @@ async def fetch_store_price(client: httpx.AsyncClient, url: str) -> Optional[flo
         res = await client.get(url, headers=HEADERS, follow_redirects=True, timeout=10.0)
         if res.status_code == 200:
             return extract_price_from_html(res.text, store)
-    except (httpx.ConnectError, httpx.TimeoutException, Exception):
+    except Exception:
         pass
     return None
 
@@ -392,7 +590,8 @@ async def verify_prices(req: VerifyRequest):
         indices = []
         for i, product in enumerate(req.products):
             link = product.get("link", "")
-            if link:
+            store_key = extract_store_from_url(link)
+            if link and store_key and is_direct_product_url(link, store_key):
                 tasks.append(fetch_store_price(client, link))
                 indices.append(i)
 

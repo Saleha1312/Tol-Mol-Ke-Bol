@@ -1,61 +1,72 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import API from '../api';
+import insforge from '../insforge';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
-    const [token, setToken] = useState(localStorage.getItem('token'));
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        if (token) {
-            API.get('/api/auth/me')
-                .then((res) => {
-                    setUser(res.data);
-                })
-                .catch(() => {
-                    localStorage.removeItem('token');
-                    setToken(null);
-                    setUser(null);
-                })
-                .finally(() => setLoading(false));
-        } else {
+        let cancelled = false;
+        async function hydrateAuth() {
+            const { data, error } = await insforge.auth.getCurrentUser();
+            if (cancelled) return;
+            setUser(error ? null : (data?.user ?? null));
             setLoading(false);
         }
-    }, [token]);
+        hydrateAuth();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     const login = async (email, password) => {
-        const res = await API.post('/api/auth/login', { email, password });
-        const { access_token, user: userData } = res.data;
-        localStorage.setItem('token', access_token);
-        setToken(access_token);
-        setUser(userData);
-        return userData;
+        const { data, error } = await insforge.auth.signInWithPassword({ email, password });
+        if (error) {
+            throw error;
+        }
+        setUser(data.user);
+        return data.user;
     };
 
     const signup = async (name, email, password) => {
-        const res = await API.post('/api/auth/signup', { name, email, password });
-        const { access_token, user: userData } = res.data;
-        localStorage.setItem('token', access_token);
-        setToken(access_token);
-        setUser(userData);
-        return userData;
+        const { data, error } = await insforge.auth.signUp({
+            email,
+            password,
+            name
+        });
+        if (error) {
+            throw error;
+        }
+        if (!data?.requireEmailVerification && data?.user) {
+            setUser(data.user);
+        }
+        return data;
     };
 
-    const logout = () => {
-        localStorage.removeItem('token');
-        setToken(null);
+    const verifyEmail = async (email, otp) => {
+        const { data, error } = await insforge.auth.verifyEmail({ email, otp });
+        if (error) {
+            throw error;
+        }
+        setUser(data.user);
+        return data.user;
+    };
+
+    const logout = async () => {
+        await insforge.auth.signOut();
         setUser(null);
     };
 
     return (
-        <AuthContext.Provider value={{ user, token, loading, login, signup, logout }}>
+        <AuthContext.Provider value={{ user, loading, login, signup, verifyEmail, logout }}>
             {children}
         </AuthContext.Provider>
     );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
     const context = useContext(AuthContext);
     if (!context) {

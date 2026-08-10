@@ -4,6 +4,7 @@ import Navbar from './components/Navbar';
 import Home from './pages/Home';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
+import AffiliateVerification from './pages/AffiliateVerification';
 
 function App() {
     return (
@@ -15,6 +16,7 @@ function App() {
                         <Route path="/" element={<Home />} />
                         <Route path="/login" element={<Login />} />
                         <Route path="/signup" element={<Signup />} />
+                        <Route path="/affiliate-verification" element={<AffiliateVerification />} />
                     </Routes>
                     <footer className="footer">
                         <p>&copy; 2026 Tol Mol Ke Bol. All rights reserved.</p>

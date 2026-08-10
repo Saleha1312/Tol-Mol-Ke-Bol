@@ -1,15 +1,14 @@
-# Tol Mol Ke Bol — Grocery Price Comparison
+# Tol Mol Ke Bol — Price Comparison
 
-A full-stack grocery price comparison platform that searches and compares prices across **Amazon**, **Flipkart**, **BigBasket**, **Blinkit**, and **Instamart** — so users find the lowest price and you earn affiliate commissions.
+A full-stack price comparison platform that searches and compares prices across **Flipkart**, **Myntra**, **AJIO**, **Croma**, **HealthKart** and 90+ EarnKaro partner stores — so users find the lowest price and you earn affiliate commissions.
 
 ## What This Project Does
 
-1. User searches for a grocery item (e.g., "Basmati Rice 1kg")
-2. Backend queries SerpAPI's Google Shopping engine for Indian grocery results
-3. Results are filtered to only show your target stores
+1. User searches for a physical product (e.g., "Whey Protein 1kg")
+2. Backend queries SerpAPI's Google Shopping engine for Indian product results
+3. Results are filtered to only show EarnKaro partner stores (stores without an affiliate link are excluded)
 4. Products are sorted by price (cheapest first, highlighted with "Lowest Price")
-5. User clicks "Buy Now" → redirected to the store's search page for that product
-6. Cuelinks auto-converts the link to an affiliate link → you earn commission
+5. User clicks "Buy Now" → backend redirects to that store's pre-generated EarnKaro profit link (bitli.in / fktr.in / myntr.it / ajiio.in) → you earn commission
 
 ## Tech Stack
 
@@ -21,7 +20,7 @@ A full-stack grocery price comparison platform that searches and compares prices
 | Database | MongoDB Atlas | User auth + search result caching (1hr TTL) |
 | External API | SerpAPI (Google Shopping) | Product data and prices |
 | Auth | JWT (python-jose + bcrypt) | Secure signup/login |
-| Monetization | Cuelinks | Auto-converts outbound links to affiliate links |
+| Monetization | EarnKaro profit links | Pre-generated deeplinks per store (backend/stores_catalog.py) |
 | Deployment | Vercel (frontend) + Render (backend) | Free tier hosting |
 
 ## Features
@@ -35,7 +34,7 @@ A full-stack grocery price comparison platform that searches and compares prices
 - **Request Cancellation** — Frontend AbortController cancels stale searches
 - **JWT Authentication** — Secure signup, login, and protected routes
 - **Responsive Design** — Works on mobile, tablet, and desktop
-- **Affiliate Monetization** — Cuelinks auto-converts outbound links
+- **Affiliate Monetization** — Every Buy Now click routes through your EarnKaro profit link via the backend `/api/affiliate/redirect` endpoint
 
 ## Project Structure
 
@@ -60,7 +59,7 @@ A full-stack grocery price comparison platform that searches and compares prices
 │   │   ├── App.jsx          # Router + layout
 │   │   ├── main.jsx         # Entry point
 │   │   └── index.css        # Full design system
-│   ├── index.html           # Cuelinks affiliate script
+│   ├── index.html           # Main entry point
 │   ├── vercel.json          # SPA rewrite + security headers
 │   └── package.json
 ├── .gitignore
@@ -108,44 +107,27 @@ SerpAPI's `shopping_results` does not include direct store URLs. The backend:
 
 ## How Affiliate Monetization Works
 
-### Cuelinks Integration
+### Affiliate Architecture
 
-The `index.html` loads the Cuelinks JavaScript snippet:
+The platform uses a context-aware affiliate routing system:
+- **Amazon Stores**: Generates Amazon Associates affiliate links securely using the Amazon Tracking ID stored in the backend.
+- **Other Stores (Flipkart, Myntra, BigBasket, etc.)**: Generates EarnKaro affiliate links using the stored EarnKaro ID.
+- **Extensibility**: The system dynamically loads affiliate configurations from the database (`affiliate_stores`), allowing the easy addition of Impact, Admitad, or other networks in the future.
 
-```html
-<script type="text/javascript">
-    var cuelinks = { key: 'YOUR_PUBLISHER_KEY' };
-    (function(d, t) {
-        var s = d.createElement(t);
-        s.type = 'text/javascript';
-        s.async = true;
-        s.src = '//cdn-widget.cuelinks.com/js/cuelinks.js';
-        var r = d.getElementsByTagName(t)[0];
-        r.parentNode.insertBefore(s, r);
-    }(document, 'script'));
-</script>
-```
+### Earning Commission & Tracking
 
-When a user clicks "Buy Now", Cuelinks:
-1. Intercepts the outbound link click
-2. Converts the regular store URL into an affiliate tracking URL
-3. Redirects the user through the tracking link to the store
-4. Sets a cookie (typically 24 hours) for that store
+When a user clicks "Buy Now":
+1. The frontend hits a backend redirect endpoint (`/api/affiliate/redirect`).
+2. The backend securely logs the click in the `click_tracking` table (recording user, product, store, and device metadata).
+3. The backend generates the affiliate link based on the specific store and issues an HTTP 302 redirect.
+4. The link includes `rel="nofollow sponsored"` attributes and opens in a new tab for SEO compliance.
+5. If the user makes a purchase within the affiliate cookie window (typically 24 hours), you earn a commission.
 
-### Earning Commission
-
-- User clicks "Buy Now" → Cuelinks sets a store cookie
-- User buys **anything** from that store within 24 hours → you earn commission
-- Commission rates vary by category (typically 5-12% for Amazon, 2-12% for Flipkart)
-
-### Getting Your Publisher Key
-
-1. Sign up at [Cuelinks](https://www.cuelinks.com)
-2. Go to **Account > My Profile** in the dashboard
-3. Copy your Publisher Key
-4. Replace `'YOUR_PUBLISHER_KEY'` in `frontend/index.html`
-
-> **Note:** The publisher key is different from the API key. The API key requires earning 10,000+/month and is only for programmatic access.
+### Admin Panel Management
+Administrators can securely manage the affiliate infrastructure:
+- Configure Amazon Tracking ID and EarnKaro Affiliate ID.
+- Toggle individual affiliate links or completely disable monetization.
+- Review click tracking reports (Total clicks, clicks by store, top products, etc.).
 
 ## Local Development
 
@@ -299,7 +281,7 @@ Frontend runs at `http://localhost:5173`.
 
 - **SerpAPI Coverage** — Quick commerce platforms (Blinkit, Zepto, Instamart) have limited Google Shopping catalog in India. Some searches may not return results for all stores.
 - **Search URLs, Not Product URLs** — "Buy Now" redirects to the store's search page with a cleaned query, not the exact product page. This is because SerpAPI does not provide direct store product URLs.
-- **Cuelinks Cookie Duration** — Affiliate cookies last ~24 hours. If a user returns after that, no commission is earned.
+- **Affiliate Cookie Duration** — Affiliate cookies (Amazon, EarnKaro) have strict durations (often 24 hours). If a user returns after that window, no commission is earned.
 - **Rate Limits** — SerpAPI has usage limits. No rate limiting is implemented on the backend yet.
 - **No Email Validation** — Signup accepts any string as email (no server-side format validation).
 

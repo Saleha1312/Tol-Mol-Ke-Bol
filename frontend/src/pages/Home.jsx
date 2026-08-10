@@ -74,14 +74,14 @@ export default function Home() {
                         Compare. Save. <span className="hero-highlight">Shop Smart.</span>
                     </h1>
                     <p className="hero-subtitle">
-                        Find the lowest grocery prices across Amazon, Flipkart, BigBasket, Blinkit & Instamart — instantly.
+                        Find the lowest prices across Amazon, Flipkart, Myntra, Croma & 100+ stores — instantly.
                     </p>
                     <form onSubmit={handleSearch} className="search-box" id="search-form">
                         <input
                             type="text"
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
-                            placeholder="Search for groceries (e.g. 'Basmati Rice 1kg')"
+                            placeholder="Search for products (e.g. 'Whey Protein', 'Running Shoes')"
                             className="search-input"
                             id="search-input"
                             required
@@ -112,7 +112,7 @@ export default function Home() {
                     <div className="empty-state">
                         <span className="empty-icon">🔍</span>
                         <h3>No products found</h3>
-                        <p>Try a different search term like "Atta", "Sugar", or "Oil"</p>
+                        <p>Try a different search term like "Whey Protein", "Running Shoes", or "Laptop"</p>
                     </div>
                 )}
 
@@ -135,6 +135,7 @@ export default function Home() {
                                     key={`${product.store}-${product.title}-${index}`}
                                     product={product}
                                     isLowest={index === 0}
+                                    searchQuery={query}
                                 />
                             ))}
                         </div>
