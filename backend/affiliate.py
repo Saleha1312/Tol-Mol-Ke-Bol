@@ -1,8 +1,8 @@
 """Affiliate redirect handler.
 
 Modular, config-driven approach:
-    - Amazon → search URL + Associates tag (product name searched)
-    - All other stores → product page link from SerpAPI (direct)
+    - Amazon → exact product page + Associates tag
+    - All other stores → exact product page as an EarnKaro profit link
 
 To add a new store: just add an entry in affiliate_config.py. That's it.
 """
@@ -19,6 +19,8 @@ import httpx
 from insforge_client import get_client
 from stores_catalog import STORE_DISPLAY_NAMES, STORE_CATEGORIES
 from affiliate_config import STORE_AFFILIATE, get_affiliate_link, get_provider
+from earnkaro import amazon_product_link, earnkaro_product_link, clean_product_url
+from cuelinks import cuelinks_product_link
 
 router = APIRouter()
 
@@ -65,11 +67,10 @@ async def affiliate_redirect(
     """Redirect to store with affiliate tracking.
 
     Flow:
-        1. Amazon → amazon.in/s?k={product_name}&tag=saleha1312-21
-        2. Other stores → product page link from SerpAPI (direct)
-
-    The product name from the card is always used for Amazon search.
-    For other stores, the actual product page URL is used.
+        1. Amazon → exact product page + your Associates tag
+        2. Other stores → exact product page as your EarnKaro profit link
+           (converter API), else as a Cuelinks deep link
+        Fallbacks: Amazon search + tag; store's static EarnKaro link.
     """
     store_key = resolve_store_key(store)
     if not store_key:
@@ -98,42 +99,52 @@ async def affiliate_redirect(
     if store_status.get(store_name.lower()) is False:
         raise HTTPException(status_code=404, detail="Store is currently disabled.")
 
-    # ── Build redirect URL from config ───────────────────────────────
+    # ── Build redirect URL ───────────────────────────────────────────
+    # Goal: always land on the exact product page, with your affiliate
+    # tracking on it.
+    #   Amazon  -> product URL + your Associates tag
+    #   Others  -> product URL converted to your EarnKaro profit link
+    from main import is_direct_product_url, unwrap_direct_url  # lazy: avoid circular import
+
+    product_url = unwrap_direct_url((url or "").strip())
+    # Only follow URLs that really belong to this store (no open redirect).
+    has_product_page = bool(product_url) and is_direct_product_url(product_url, store_key)
+
     redirect_url = None
     strategy = None
 
     if config["provider"] == "amazon":
-        # Amazon: append tag to direct URL or search URL
-        tag = config.get("search_template", "").split("tag=")[-1] if "tag=" in config.get("search_template", "") else "saleha1312-21"
-        if url and "amazon.in" in url:
-            sep = "&" if "?" in url else "?"
-            redirect_url = f"{url}{sep}tag={tag}"
-            strategy = "amazon_direct_url_tag"
+        if has_product_page:
+            redirect_url = amazon_product_link(product_url)
+            strategy = "amazon_product_tag"
         else:
-            product_query = clean_product_title(product)
-            search_url = f"https://www.amazon.in/s?k={quote(product_query)}"
-            sep = "&" if "?" in search_url else "?"
-            redirect_url = f"{search_url}{sep}tag={tag}"
+            search_url = f"https://www.amazon.in/s?k={quote(clean_product_title(product))}"
+            redirect_url = amazon_product_link(search_url)
             strategy = "amazon_search_tag"
     else:
-        # All other stores:
-        # 1. Direct product page URL if available
-        # 2. Store specific search URL for product title
-        # 3. EarnKaro profit link fallback
-        if url and url.strip():
-            redirect_url = url.strip()
-            strategy = "direct_product_url"
-        else:
-            search_template = config.get("search_template")
-            if search_template and "{q}" in search_template:
-                product_query = clean_product_title(product)
-                redirect_url = search_template.format(q=quote(product_query))
-                strategy = "store_search_fallback"
+        if has_product_page:
+            # 1. EarnKaro profit link (needs EARNKARO_API_TOKEN)
+            # 2. Cuelinks deep link  (needs CUELINKS_CID)
+            redirect_url = await earnkaro_product_link(product_url)
+            if redirect_url:
+                strategy = "earnkaro_product_link"
+            elif (cl := cuelinks_product_link(clean_product_url(product_url), subid=store_key)):
+                redirect_url = cl
+                strategy = "cuelinks_product_link"
             else:
-                earnkaro_link = config.get("earnkaro_link")
-                if earnkaro_link:
-                    redirect_url = earnkaro_link
-                    strategy = "earnkaro_affiliate_redirect"
+                # Converter unavailable: still open the exact item page.
+                redirect_url = product_url
+                strategy = "direct_product_untracked"
+        else:
+            # No product page known: use the store's ready-made profit link
+            # so the click is still tracked.
+            redirect_url = config.get("earnkaro_link")
+            strategy = "earnkaro_store_link"
+            if not redirect_url:
+                search_template = config.get("search_template")
+                if search_template and "{q}" in search_template:
+                    redirect_url = search_template.format(q=quote(clean_product_title(product)))
+                    strategy = "store_search_untracked"
                 else:
                     raise HTTPException(
                         status_code=404,
