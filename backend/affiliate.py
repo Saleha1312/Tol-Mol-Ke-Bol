@@ -2,7 +2,11 @@
 
 Modular, config-driven approach:
     - Amazon → exact product page + Associates tag
-    - All other stores → exact product page as an EarnKaro profit link
+    - Other stores → exact product page as an EarnKaro profit link
+      (converter API), else a Cuelinks deep link, else the plain product
+      page (untracked, logged as direct_product_untracked)
+    - No product page → Amazon search + tag, or the store's static
+      EarnKaro profit link
 
 To add a new store: just add an entry in affiliate_config.py. That's it.
 """
@@ -54,6 +58,28 @@ def clean_product_title(title: str) -> str:
     return cleaned
 
 
+def store_domain(store_key: str) -> Optional[str]:
+    """The store's real domain (e.g. flipkart.com), taken from its search URL."""
+    template = STORE_AFFILIATE.get(store_key, {}).get("search_template") or ""
+    host = (urlparse(template.replace("{q}", "x")).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host or None
+
+
+def belongs_to_store(url: str, store_key: str) -> bool:
+    """True only if url is http(s) on the store's own domain or a subdomain of it.
+
+    Stops look-alike hosts such as flipkart.evil.com or notflipkart.com.
+    """
+    domain = store_domain(store_key)
+    if not domain:
+        return False
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme in ("http", "https") and (host == domain or host.endswith("." + domain))
+
+
 # ── Redirect Route ─────────────────────────────────────────────────────
 
 @router.get("/redirect")
@@ -103,12 +129,20 @@ async def affiliate_redirect(
     # Goal: always land on the exact product page, with your affiliate
     # tracking on it.
     #   Amazon  -> product URL + your Associates tag
-    #   Others  -> product URL converted to your EarnKaro profit link
+    #   Others  -> EarnKaro profit link, else Cuelinks, else plain page
     from main import is_direct_product_url, unwrap_direct_url  # lazy: avoid circular import
 
     product_url = unwrap_direct_url((url or "").strip())
     # Only follow URLs that really belong to this store (no open redirect).
-    has_product_page = bool(product_url) and is_direct_product_url(product_url, store_key)
+    has_product_page = (
+        bool(product_url)
+        and belongs_to_store(product_url, store_key)
+        and is_direct_product_url(product_url, store_key)
+    )
+    # Render's proxy appends the real client IP as the last X-Forwarded-For entry.
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client_ip = (forwarded.split(",")[-1].strip() if forwarded
+                 else (request.client.host if request.client else "unknown"))
 
     redirect_url = None
     strategy = None
@@ -125,15 +159,16 @@ async def affiliate_redirect(
         if has_product_page:
             # 1. EarnKaro profit link (needs EARNKARO_API_TOKEN)
             # 2. Cuelinks deep link  (needs CUELINKS_CID)
-            redirect_url = await earnkaro_product_link(product_url)
+            redirect_url = await earnkaro_product_link(product_url, client_id=client_ip)
             if redirect_url:
                 strategy = "earnkaro_product_link"
             elif (cl := cuelinks_product_link(clean_product_url(product_url), subid=store_key)):
                 redirect_url = cl
                 strategy = "cuelinks_product_link"
             else:
-                # Converter unavailable: still open the exact item page.
-                redirect_url = product_url
+                # No converter available: still open the exact item page,
+                # minus other affiliates' tracking params.
+                redirect_url = clean_product_url(product_url)
                 strategy = "direct_product_untracked"
         else:
             # No product page known: use the store's ready-made profit link

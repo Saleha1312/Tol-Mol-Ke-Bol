@@ -208,6 +208,10 @@ def is_direct_product_url(url: str, store_key: str) -> bool:
     
     if path in ("", "/", "/search"):
         return False
+
+    # Amazon search lives at /s?k=... (the query isn't part of path).
+    if path == "/s" or path.startswith("/s/"):
+        return False
     
     return True
 
