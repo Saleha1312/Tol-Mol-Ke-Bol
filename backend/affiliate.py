@@ -11,10 +11,11 @@ Modular, config-driven approach:
 To add a new store: just add an entry in affiliate_config.py. That's it.
 """
 
+import asyncio
 import json
 import re
 from urllib.parse import quote, urlparse, parse_qs, urlencode, urlunparse
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Set
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -27,6 +28,21 @@ from earnkaro import amazon_product_link, earnkaro_product_link, clean_product_u
 from cuelinks import cuelinks_product_link
 
 router = APIRouter()
+
+# The database must never hold up a shopper's redirect.
+DB_STATUS_TIMEOUT = 2.0   # seconds to wait for the store on/off check
+DB_LOG_TIMEOUT = 10.0     # click logging runs in the background
+_background_tasks: Set[asyncio.Task] = set()
+
+
+async def _log_click(client, record: Dict[str, Any]) -> None:
+    try:
+        await asyncio.wait_for(
+            client.insert("click_tracking", records=[record], return_representation=False),
+            timeout=DB_LOG_TIMEOUT,
+        )
+    except Exception as exc:
+        print(f"[affiliate] click log skipped: {exc!r}")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -107,13 +123,21 @@ async def affiliate_redirect(
     if not config:
         raise HTTPException(status_code=404, detail=f"No affiliate config for {store}.")
 
-    # Check store status in DB
-    client = get_client()
+    # Check store status in DB. The database is optional here: if it can't
+    # be reached (missing INSFORGE_API_KEY, outage), skip the check and the
+    # click log below, but still send the shopper to the store.
+    try:
+        client = get_client()
+    except Exception as exc:
+        print(f"[affiliate] database unavailable, redirecting without it: {exc}")
+        client = None
     store_status: Dict[str, Any] = {}
     try:
-        status_result = await client.select(
-            "affiliate_stores",
-            columns="store_name,status",
+        if client is None:
+            raise RuntimeError("no database client")
+        status_result = await asyncio.wait_for(
+            client.select("affiliate_stores", columns="store_name,status"),
+            timeout=DB_STATUS_TIMEOUT,
         )
         if not status_result["error"] and status_result["data"]:
             for s in status_result["data"]:
@@ -186,29 +210,22 @@ async def affiliate_redirect(
                         detail=f"No affiliate link configured for {store_name}.",
                     )
 
-    # ── Log click ────────────────────────────────────────────────────
-    category = STORE_CATEGORIES.get(store_key, "Marketplaces")
-    try:
-        user_agent = request.headers.get("user-agent", "Unknown")
-        referer = request.headers.get("referer", "Unknown")
-
-        await client.insert(
-            "click_tracking",
-            records=[{
-                "product": product[:250],
-                "store": store_name,
-                "category": category,
-                "device": user_agent[:250],
-                "referral_source": referer[:250],
-                "affiliate_network": config.get("provider", "unknown"),
-                "click_value": 12.00,
-                "redirect_strategy": strategy,
-                "search_query": clean_product_title(product)[:200],
-            }],
-            return_representation=False,
-        )
-    except Exception:
-        pass
+    # ── Log click (background, never delays the redirect) ─────────────
+    if client is not None:
+        record = {
+            "product": product[:250],
+            "store": store_name,
+            "category": STORE_CATEGORIES.get(store_key, "Marketplaces"),
+            "device": request.headers.get("user-agent", "Unknown")[:250],
+            "referral_source": request.headers.get("referer", "Unknown")[:250],
+            "affiliate_network": config.get("provider", "unknown"),
+            "click_value": 12.00,
+            "redirect_strategy": strategy,
+            "search_query": clean_product_title(product)[:200],
+        }
+        task = asyncio.create_task(_log_click(client, record))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
 
     return RedirectResponse(url=redirect_url, status_code=302)
 
