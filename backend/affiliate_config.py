@@ -14,7 +14,8 @@ Flow:
 
 # ── Amazon Associates ──────────────────────────────────────────────────
 
-AMAZON_TAG = "saleha1312-21"
+import os
+AMAZON_TAG = os.getenv("AMAZON_ASSOCIATE_TAG", "saleha1312-21")
 AMAZON_SEARCH_URL = f"https://www.amazon.in/s?k={{q}}&tag={AMAZON_TAG}"
 
 # ── Store Affiliate Config ────────────────────────────────────────────
