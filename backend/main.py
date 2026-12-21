@@ -44,7 +44,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── Auth endpoints migrated to InsForge BaaS ─────────────────
+# ── Auth is handled by Supabase Auth in the frontend ─────────
 from affiliate import router as affiliate_router
 app.include_router(affiliate_router, prefix="/api/affiliate", tags=["Affiliate"])
 

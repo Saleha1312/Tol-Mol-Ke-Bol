@@ -1,3 +1,13 @@
+"""Minimal async client for Supabase's REST API (PostgREST).
+
+The backend authenticates with the service_role / secret key, which bypasses
+Row Level Security. Never expose this key to the frontend.
+
+Environment (backend/.env and Render):
+    SUPABASE_URL                https://<project-ref>.supabase.co
+    SUPABASE_SERVICE_ROLE_KEY   service_role key (eyJ...) or secret key (sb_secret_...)
+"""
+
 import os
 import json
 from typing import Any, Dict, List, Optional
@@ -7,22 +17,25 @@ from dotenv import load_dotenv  # pyrefly: ignore [missing-import]
 
 load_dotenv()
 
-INSFORGE_URL = os.getenv("INSFORGE_URL", "https://4igve8qx.us-east.insforge.app")
-INSFORGE_API_KEY = os.getenv("INSFORGE_API_KEY", "")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
-_client: Optional["InsForgeClient"] = None
+_client: Optional["SupabaseClient"] = None
 
 
-class InsForgeClient:
-    """Python client for the InsForge PostgREST-compatible REST API."""
+class SupabaseClient:
+    """Async client for Supabase's PostgREST API (/rest/v1)."""
 
     def __init__(self, base_url: str, api_key: str):
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/") + "/rest/v1"
         self.headers = {
             "apikey": api_key,
-            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
+        # Legacy keys are JWTs and go in Authorization too. New sb_secret_
+        # keys are not JWTs and must only be sent as `apikey`.
+        if api_key.startswith("eyJ"):
+            self.headers["Authorization"] = f"Bearer {api_key}"
 
     async def _request(
         self,
@@ -72,7 +85,7 @@ class InsForgeClient:
         if head:
             extra["Prefer"] = "count=exact"
             params["limit"] = "0"
-        result = await self._request("GET", f"/api/database/records/{table}", params=params, extra_headers=extra or None)
+        result = await self._request("GET", f"/{table}", params=params, extra_headers=extra or None)
         if result["error"]:
             return result
         data = result["data"]
@@ -94,7 +107,7 @@ class InsForgeClient:
         if return_representation:
             extra["Prefer"] = "return=representation"
         return await self._request(
-            "POST", f"/api/database/records/{table}", json_body=records, extra_headers=extra or None
+            "POST", f"/{table}", json_body=records, extra_headers=extra or None
         )
 
     # ── UPSERT (INSERT ... ON CONFLICT DO UPDATE) ───────────────────────
@@ -106,9 +119,11 @@ class InsForgeClient:
         on_conflict: Optional[str] = None,
         return_representation: bool = True,
     ) -> Dict[str, Any]:
-        extra = {"Prefer": "return=representation,resolution=merge-duplicates"}
+        prefer = "resolution=merge-duplicates"
+        prefer += ",return=representation" if return_representation else ",return=minimal"
+        params = {"on_conflict": on_conflict} if on_conflict else None
         return await self._request(
-            "POST", f"/api/database/records/{table}", json_body=records, extra_headers=extra
+            "POST", f"/{table}", params=params, json_body=records, extra_headers={"Prefer": prefer}
         )
 
     # ── UPDATE ──────────────────────────────────────────────────────────
@@ -125,7 +140,7 @@ class InsForgeClient:
             extra["Prefer"] = "return=representation"
         params = {**filters}
         return await self._request(
-            "PATCH", f"/api/database/records/{table}", params=params, json_body=data, extra_headers=extra or None
+            "PATCH", f"/{table}", params=params, json_body=data, extra_headers=extra or None
         )
 
     # ── DELETE ──────────────────────────────────────────────────────────
@@ -141,7 +156,7 @@ class InsForgeClient:
             extra["Prefer"] = "return=representation"
         params = {**filters}
         return await self._request(
-            "DELETE", f"/api/database/records/{table}", params=params, extra_headers=extra or None
+            "DELETE", f"/{table}", params=params, extra_headers=extra or None
         )
 
     # ── RPC (Stored Procedures / Functions) ─────────────────────────────
@@ -152,14 +167,14 @@ class InsForgeClient:
         params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return await self._request(
-            "POST", f"/api/database/rpc/{function_name}", json_body=params or {}
+            "POST", f"/rpc/{function_name}", json_body=params or {}
         )
 
 
-def get_client() -> InsForgeClient:
+def get_client() -> SupabaseClient:
     global _client
     if _client is None:
-        if not INSFORGE_API_KEY:
-            raise RuntimeError("INSFORGE_API_KEY environment variable is not set")
-        _client = InsForgeClient(INSFORGE_URL, INSFORGE_API_KEY)
+        if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+            raise RuntimeError("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY environment variables are not set")
+        _client = SupabaseClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
     return _client

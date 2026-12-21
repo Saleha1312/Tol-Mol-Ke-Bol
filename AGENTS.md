@@ -1,22 +1,16 @@
 # AGENTS.md
 
-<!-- INSFORGE:START -->
-## InsForge backend
+## Supabase backend
 
-This project uses [InsForge](https://insforge.dev): an all-in-one, open-source Postgres-based backend (BaaS) that gives this app a database, authentication, file storage, edge functions, realtime, an AI model gateway, and payments through one platform.
+This project uses [Supabase](https://supabase.com) for its Postgres database and authentication (it moved off InsForge, which is shutting down).
 
-- **Project:** **tol-mol-ke-bol** (API base `https://4igve8qx.us-east.insforge.app`)
-- **Skills:** these InsForge skills are installed for supported coding agents. Reach for them before implementing any InsForge feature instead of guessing the API:
-  - `insforge`: app code with the `@insforge/sdk` client (database CRUD, auth, storage, edge functions, realtime, AI, email, and Stripe payments).
-  - `insforge-cli`: backend and infrastructure via the `insforge` CLI (projects, SQL, migrations, RLS policies, storage buckets, functions, secrets, payment setup, schedules, deploys).
-  - `insforge-debug`: diagnosing failures (SDK/HTTP errors, RLS denials, auth and OAuth issues) and running security or performance audits.
-  - `insforge-integrations`: wiring external auth providers (Clerk, Auth0, WorkOS, Better Auth, etc.) for JWT-based RLS, or the OKX x402 payment facilitator.
-  - `find-skills`: discovering additional skills on demand.
-- **Credentials:** app code reads keys from `.env.local`; the CLI reads `.insforge/project.json`. Never hardcode or commit keys.
+- **Schema:** `supabase/schema.sql` is the single source of truth. Run it in the Supabase SQL Editor; it is safe to re-run. `migrations/` holds the old InsForge history and is not used.
+- **Backend:** `backend/supabase_client.py` talks to Supabase's REST API (PostgREST) with the service_role / secret key. That key bypasses RLS and must never reach the frontend.
+- **Frontend:** `frontend/src/supabase.js` uses the public anon key for Auth only. All tables have RLS on with no anon/authenticated policies.
+- **Credentials:** backend reads `backend/.env`; frontend reads `frontend/.env.local`. Never hardcode or commit keys.
 
 Key patterns:
 
-- Database inserts take an array: `insert([{ ... }])`.
-- Reference users with `auth.users(id)`; use `auth.uid()` in RLS policies.
-- For storage uploads, persist both the returned `url` and `key`.
-<!-- INSFORGE:END -->
+- Inserts take an array of records: `client.insert("table", records=[{...}])`.
+- Upserts need `on_conflict="<unique column>"` unless the conflict target is the primary key.
+- The database is optional on the request path: search and Buy Now must keep working if Supabase is slow or unreachable.
