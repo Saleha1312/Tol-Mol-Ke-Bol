@@ -118,7 +118,7 @@ The platform uses a context-aware affiliate routing system:
 
 When a user clicks "Buy Now":
 1. The frontend hits a backend redirect endpoint (`/api/affiliate/redirect`).
-2. The backend securely logs the click in the `click_tracking` table (recording user, product, store, and device metadata).
+2. When the database is reachable, the backend logs the click in the `click_tracking` table (product, store, and device metadata) in the background. If it isn't (for example `INSFORGE_API_KEY` is missing or InsForge is down), the click isn't logged but the redirect still happens.
 3. The backend generates the affiliate link based on the specific store and issues an HTTP 302 redirect.
 4. The link includes `rel="nofollow sponsored"` attributes and opens in a new tab for SEO compliance.
 5. If the user makes a purchase within the affiliate cookie window (typically 24 hours), you earn a commission.
