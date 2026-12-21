@@ -107,10 +107,18 @@ async def affiliate_redirect(
     if not config:
         raise HTTPException(status_code=404, detail=f"No affiliate config for {store}.")
 
-    # Check store status in DB
-    client = get_client()
+    # Check store status in DB. The database is optional here: if it can't
+    # be reached (missing INSFORGE_API_KEY, outage), skip the check and the
+    # click log below, but still send the shopper to the store.
+    try:
+        client = get_client()
+    except Exception as exc:
+        print(f"[affiliate] database unavailable, redirecting without it: {exc}")
+        client = None
     store_status: Dict[str, Any] = {}
     try:
+        if client is None:
+            raise RuntimeError("no database client")
         status_result = await client.select(
             "affiliate_stores",
             columns="store_name,status",
@@ -189,6 +197,8 @@ async def affiliate_redirect(
     # ── Log click ────────────────────────────────────────────────────
     category = STORE_CATEGORIES.get(store_key, "Marketplaces")
     try:
+        if client is None:
+            raise RuntimeError("no database client")
         user_agent = request.headers.get("user-agent", "Unknown")
         referer = request.headers.get("referer", "Unknown")
 
