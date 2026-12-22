@@ -3,6 +3,12 @@ import { Link } from 'react-router-dom';
 import API from '../api';
 import { useAuth } from '../context/AuthContext';
 
+// The backend's own explanation if it sent one, else the fallback.
+const errorText = (err, fallback) => {
+    const detail = err?.response?.data?.detail;
+    return `❌ ${typeof detail === 'string' ? detail : fallback}`;
+};
+
 export default function Admin() {
     const { user } = useAuth();
     const [denied, setDenied] = useState(false); // backend answered 403: logged in, but not an admin
@@ -11,11 +17,12 @@ export default function Admin() {
     const [stores, setStores] = useState([]);
     const [settings, setSettings] = useState({ amazon_tracking_id: '', earnkaro_affiliate_id: '' });
     const [loading, setLoading] = useState(true);
-    const [message, setMessage] = useState('');
+    const [message, setMessage] = useState(null); // { text, error } or null
     const [categoryFilter, setCategoryFilter] = useState('All');
     
     // Store edit modal state
     const [editingStore, setEditingStore] = useState(null);
+    const [storeError, setStoreError] = useState('');
     const [storeForm, setStoreForm] = useState({
         store_name: '',
         affiliate_type: 'EarnKaro',
@@ -51,7 +58,7 @@ export default function Admin() {
         } catch (err) {
             if (handleDenied(err)) return;
             console.error('Error fetching admin data:', err);
-            setMessage('Failed to load dashboard data. Please verify backend is running.');
+            setMessage({ text: 'Failed to load dashboard data. Please verify backend is running.', error: true });
         } finally {
             setLoading(false);
         }
@@ -61,15 +68,21 @@ export default function Admin() {
         fetchData();
     }, [activeTab]);
 
+    // Success messages disappear by themselves; errors stay until the next action.
+    useEffect(() => {
+        if (!message || message.error) return;
+        const timer = setTimeout(() => setMessage(null), 4000);
+        return () => clearTimeout(timer);
+    }, [message]);
+
     const handleSaveSettings = async (e) => {
         e.preventDefault();
         try {
             await API.post('/api/affiliate/admin/settings', settings);
-            setMessage('✅ Affiliate tracking IDs updated successfully.');
-            setTimeout(() => setMessage(''), 4000);
+            setMessage({ text: '✅ Affiliate tracking IDs updated successfully.' });
         } catch (err) {
             if (handleDenied(err)) return;
-            setMessage('❌ Failed to update settings.');
+            setMessage({ text: errorText(err, 'Failed to update settings.'), error: true });
         }
     };
 
@@ -77,27 +90,35 @@ export default function Admin() {
         try {
             await API.post(`/api/affiliate/admin/stores/${id}/toggle?status=${!currentStatus}`);
             setStores(prev => prev.map(s => s.id === id ? { ...s, status: !currentStatus } : s));
+            setMessage(null);
         } catch (err) {
             if (handleDenied(err)) return;
-            alert('Failed to update store status');
+            setMessage({ text: errorText(err, 'Failed to update store status.'), error: true });
         }
     };
 
     const handleSaveStore = async (e) => {
         e.preventDefault();
+        setStoreError('');
+        // Saving is an upsert by name, so "Add" must not overwrite an existing store.
+        const name = storeForm.store_name.trim().toLowerCase();
+        if (editingStore.isNew && stores.some(s => s.store_name.toLowerCase() === name)) {
+            setStoreError(`❌ ${storeForm.store_name} already exists. Use Edit in the store list instead.`);
+            return;
+        }
         try {
             await API.post('/api/affiliate/admin/stores', storeForm);
             setEditingStore(null);
             fetchData();
-            setMessage(`✅ Store ${storeForm.store_name} saved successfully.`);
-            setTimeout(() => setMessage(''), 4000);
+            setMessage({ text: `✅ Store ${storeForm.store_name} saved successfully.` });
         } catch (err) {
             if (handleDenied(err)) return;
-            alert('Failed to save store details');
+            setStoreError(errorText(err, 'Failed to save store details.'));
         }
     };
 
     const openEditModal = (store = null) => {
+        setStoreError('');
         if (store) {
             setEditingStore(store);
             setStoreForm({
@@ -174,7 +195,11 @@ export default function Admin() {
                 </div>
             </div>
 
-            {message && <div className="admin-banner">{message}</div>}
+            {message && (
+                <div className={`admin-banner ${message.error ? 'admin-banner--error' : ''}`} role={message.error ? 'alert' : 'status'}>
+                    {message.text}
+                </div>
+            )}
 
             {loading ? (
                 <div className="loading-state">
@@ -483,6 +508,7 @@ export default function Admin() {
                                     className="form-input"
                                 />
                             </div>
+                            {storeError && <div className="admin-banner admin-banner--error" role="alert">{storeError}</div>}
                             <div className="modal-actions">
                                 <button type="button" className="btn-secondary" onClick={() => setEditingStore(null)}>Cancel</button>
                                 <button type="submit" className="btn-primary">Save Store</button>
