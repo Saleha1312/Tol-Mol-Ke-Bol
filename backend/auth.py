@@ -15,10 +15,9 @@ against the ADMIN_USER_IDS environment variable (comma-separated).
 """
 
 import asyncio
-import hashlib
 import os
 import time
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set
 
 import httpx  # pyrefly: ignore [missing-import]
 import jwt  # pyrefly: ignore [missing-import]
@@ -30,15 +29,12 @@ _BASE = (SUPABASE_URL or "").rstrip("/")
 _ISSUER = f"{_BASE}/auth/v1"
 _JWKS_TTL = 3600.0       # refresh the public keys hourly
 _JWKS_RETRY = 30.0       # after a failed fetch, wait before trying again
-_REMOTE_TTL = 60.0       # trust a remotely checked token this long
-_CACHE_MAX = 5000
 _CLOCK_LEEWAY = 10       # seconds our clock may differ from Supabase's, or fresh logins fail
 
 _keys: Dict[str, Any] = {}          # kid -> public key
 _keys_fetched_at = 0.0
 _keys_failed_at = 0.0
 _keys_lock = asyncio.Lock()
-_remote_ok: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
 def _unauthorized(detail: str = "Please log in to use Tol Mol Ke Bol.") -> HTTPException:
@@ -113,12 +109,11 @@ async def _verify_locally(token: str, kid: str, alg: str) -> Optional[Dict[str, 
 
 
 async def _verify_remotely(token: str) -> Dict[str, Any]:
-    """Ask Supabase Auth who the token belongs to (fallback path)."""
-    cache_key = hashlib.sha256(token.encode()).hexdigest()
-    now = time.time()
-    hit = _remote_ok.get(cache_key)
-    if hit and now - hit[0] < _REMOTE_TTL:
-        return hit[1]
+    """Ask Supabase Auth who the token belongs to (fallback path).
+
+    Asked every time, never cached, so an expired or revoked token stops
+    working at once. Normal logins are checked locally and don't come here.
+    """
     if not SUPABASE_SERVICE_ROLE_KEY:
         raise _unavailable()
     try:
@@ -136,9 +131,6 @@ async def _verify_remotely(token: str) -> Dict[str, Any]:
     user = resp.json()
     if not user.get("id"):
         raise _unauthorized()
-    if len(_remote_ok) >= _CACHE_MAX:
-        _remote_ok.clear()
-    _remote_ok[cache_key] = (now, user)
     return user
 
 
