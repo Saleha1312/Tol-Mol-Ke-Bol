@@ -16,11 +16,12 @@ import json
 import re
 from urllib.parse import quote, urlparse, parse_qs, urlencode, urlunparse
 from typing import Optional, Dict, Any, Set
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 import httpx
 
+from auth import require_admin
 from supabase_client import get_client
 from stores_catalog import STORE_DISPLAY_NAMES, STORE_CATEGORIES
 from affiliate_config import STORE_AFFILIATE, get_affiliate_link, get_provider
@@ -232,6 +233,9 @@ async def affiliate_redirect(
 
 # ── Admin Endpoints ────────────────────────────────────────────────────
 
+# Every route on this router requires an admin; add new admin routes here.
+admin_router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
+
 class SettingsUpdate(BaseModel):
     amazon_tracking_id: Optional[str] = None
     earnkaro_affiliate_id: Optional[str] = None
@@ -245,7 +249,7 @@ class StoreCreateUpdate(BaseModel):
     priority: int = 80
     tracking_parameters: Optional[Dict[str, Any]] = Field(default_factory=dict)
 
-@router.get("/admin/settings")
+@admin_router.get("/settings")
 async def get_settings():
     client = get_client()
     result = await client.select("affiliate_settings", columns="key,value")
@@ -253,7 +257,7 @@ async def get_settings():
         return {}
     return {s["key"]: s["value"] for s in result["data"]}
 
-@router.post("/admin/settings")
+@admin_router.post("/settings")
 async def update_settings(payload: SettingsUpdate):
     client = get_client()
     records = []
@@ -265,7 +269,7 @@ async def update_settings(payload: SettingsUpdate):
         await client.upsert("affiliate_settings", records=records)
     return {"status": "success"}
 
-@router.get("/admin/stores")
+@admin_router.get("/stores")
 async def get_stores():
     client = get_client()
     result = await client.select(
@@ -285,7 +289,7 @@ async def get_stores():
                 s["tracking_parameters"] = {}
     return stores
 
-@router.post("/admin/stores")
+@admin_router.post("/stores")
 async def create_or_update_store(payload: StoreCreateUpdate):
     client = get_client()
     await client.upsert(
@@ -302,7 +306,7 @@ async def create_or_update_store(payload: StoreCreateUpdate):
     )
     return {"status": "success", "store_name": payload.store_name}
 
-@router.put("/admin/stores/{store_id}")
+@admin_router.put("/stores/{store_id}")
 async def update_store(store_id: int, payload: StoreCreateUpdate):
     client = get_client()
     await client.update(
@@ -320,7 +324,7 @@ async def update_store(store_id: int, payload: StoreCreateUpdate):
     )
     return {"status": "success"}
 
-@router.post("/admin/stores/{store_id}/toggle")
+@admin_router.post("/stores/{store_id}/toggle")
 async def toggle_store(store_id: int, status: bool):
     client = get_client()
     await client.update(
@@ -330,7 +334,7 @@ async def toggle_store(store_id: int, status: bool):
     )
     return {"status": "success"}
 
-@router.delete("/admin/stores/{store_id}")
+@admin_router.delete("/stores/{store_id}")
 async def delete_store(store_id: int):
     client = get_client()
     await client.delete(
@@ -339,10 +343,14 @@ async def delete_store(store_id: int):
     )
     return {"status": "success"}
 
-@router.get("/admin/reports")
+@admin_router.get("/reports")
 async def get_reports():
     client = get_client()
     result = await client.rpc("get_reports")
     if result["error"]:
         return {"error": result["error"]}
     return result["data"]
+
+
+# Must come after all admin routes are defined.
+router.include_router(admin_router)

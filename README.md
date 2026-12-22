@@ -28,6 +28,7 @@ A full-stack price comparison platform that searches and compares prices across 
 
 ```
 ├── backend/
+│   ├── auth.py              # Login check (require_user) and admin check (require_admin)
 │   ├── main.py              # FastAPI app, /search, SerpAPI integration
 │   ├── affiliate.py         # /api/affiliate/redirect (Buy Now) + admin endpoints
 │   ├── affiliate_config.py  # Per-store affiliate config (Amazon tag, EarnKaro links)
@@ -98,6 +99,7 @@ FRONTEND_URL=http://localhost:5173
 AMAZON_ASSOCIATE_TAG=<your-tag-21>
 EARNKARO_API_TOKEN=<EarnKaro converter API token>
 CUELINKS_CID=<Cuelinks channel ID>
+ADMIN_USER_IDS=<your Supabase user ID>   # comma-separated; empty = nobody is admin
 ```
 
 Backend runs at `http://127.0.0.1:8000` (Swagger UI at `/docs`).
@@ -126,6 +128,8 @@ VITE_SUPABASE_ANON_KEY=<anon / publishable key>
 4. **Authentication → Emails → Confirm signup** template: include `{{ .Token }}` so signups receive the 6-digit code the Signup page asks for.
 5. **Authentication → URL Configuration**: set **Site URL** to your Vercel URL.
 
+6. Choose the admin: sign up on the site with your own account, then copy its **User UID** from **Authentication → Users** and set it as `ADMIN_USER_IDS` on the backend. See [Admin access](#admin-access).
+
 All tables have Row Level Security on with no public policies: only the backend's service_role key can read or write them. The frontend's anon key is used for Auth only.
 
 ## Deployment
@@ -134,7 +138,7 @@ All tables have Row Level Security on with no public policies: only the backend'
 
 - **Root Directory:** `backend` · **Build:** `pip install -r requirements.txt`
 - **Start:** `gunicorn main:app -w 2 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT`
-- Environment: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SERPAPI_API_KEY`, `FRONTEND_URL`, `AMAZON_ASSOCIATE_TAG`, `EARNKARO_API_TOKEN`, `CUELINKS_CID`
+- Environment: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SERPAPI_API_KEY`, `FRONTEND_URL`, `AMAZON_ASSOCIATE_TAG`, `EARNKARO_API_TOKEN`, `CUELINKS_CID`, `ADMIN_USER_IDS`
 
 ### Frontend → Vercel
 
@@ -148,17 +152,22 @@ All tables have Row Level Security on with no public policies: only the backend'
 | GET | `/` | Health check |
 | GET | `/search?q=rice` | Search & compare prices (max 200 chars). **Login required** |
 | POST | `/verify-prices` | Re-check prices on store pages. **Login required** |
-| GET | `/api/affiliate/redirect` | Buy Now redirect with affiliate tracking |
-| GET/POST/PUT/DELETE | `/api/affiliate/admin/...` | Store, settings and reports management |
+| GET | `/api/affiliate/redirect` | Buy Now redirect with affiliate tracking. Public |
+| GET/POST/PUT/DELETE | `/api/affiliate/admin/...` | Store, settings and reports management. **Admin only** |
 
 **Login required** routes need the user's Supabase session token: `Authorization: Bearer <Supabase access token>`. Without a valid one they return `401`. The frontend adds the header automatically after sign up or log in. The backend checks the token's signature with Supabase's published public keys, so searching keeps working if Supabase Auth is briefly unreachable.
+
+### Admin access
+
+**Admin only** routes, and the `/admin` page that uses them, need a login whose Supabase user ID is listed in the backend's `ADMIN_USER_IDS` (comma-separated). They return `401` when not logged in and `403` when the account is not listed. If the variable is unset or empty, nobody is an admin.
+
+Admins are listed by user ID and not by email on purpose: "Confirm email" is off in Supabase, so anyone can sign up with an email address they don't own. Supabase assigns the user ID, and users can't choose or change it. To find yours, open `/admin` while logged in (the "Not allowed" page shows it) or look under **Authentication → Users** in Supabase. It isn't a secret.
 
 ## Known Limitations
 
 - **SerpAPI coverage** — some stores have a limited Google Shopping catalog in India.
 - **EarnKaro coverage** — the converter doesn't support every store (e.g. Meesho); those fall back to Cuelinks.
 - **Affiliate cookie windows** — often 24 hours; later purchases don't earn commission.
-- **Admin endpoints** are not behind authentication yet.
 
 ## License
 

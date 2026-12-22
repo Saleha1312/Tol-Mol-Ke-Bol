@@ -1,7 +1,11 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import API from '../api';
+import { useAuth } from '../context/AuthContext';
 
 export default function Admin() {
+    const { user } = useAuth();
+    const [denied, setDenied] = useState(false); // backend answered 403: logged in, but not an admin
     const [activeTab, setActiveTab] = useState('reports'); // reports | stores | settings
     const [reports, setReports] = useState(null);
     const [stores, setStores] = useState([]);
@@ -21,6 +25,13 @@ export default function Admin() {
         status: true
     });
 
+    // The backend decides who is an admin. Returns true if it said no.
+    const handleDenied = (err) => {
+        if (err?.response?.status !== 403) return false;
+        setDenied(true);
+        return true;
+    };
+
     const fetchData = async () => {
         setLoading(true);
         try {
@@ -38,6 +49,7 @@ export default function Admin() {
                 });
             }
         } catch (err) {
+            if (handleDenied(err)) return;
             console.error('Error fetching admin data:', err);
             setMessage('Failed to load dashboard data. Please verify backend is running.');
         } finally {
@@ -56,6 +68,7 @@ export default function Admin() {
             setMessage('✅ Affiliate tracking IDs updated successfully.');
             setTimeout(() => setMessage(''), 4000);
         } catch (err) {
+            if (handleDenied(err)) return;
             setMessage('❌ Failed to update settings.');
         }
     };
@@ -65,6 +78,7 @@ export default function Admin() {
             await API.post(`/api/affiliate/admin/stores/${id}/toggle?status=${!currentStatus}`);
             setStores(prev => prev.map(s => s.id === id ? { ...s, status: !currentStatus } : s));
         } catch (err) {
+            if (handleDenied(err)) return;
             alert('Failed to update store status');
         }
     };
@@ -78,6 +92,7 @@ export default function Admin() {
             setMessage(`✅ Store ${storeForm.store_name} saved successfully.`);
             setTimeout(() => setMessage(''), 4000);
         } catch (err) {
+            if (handleDenied(err)) return;
             alert('Failed to save store details');
         }
     };
@@ -111,6 +126,24 @@ export default function Admin() {
         : stores.filter(s => (s.category || 'Marketplaces').toLowerCase() === categoryFilter.toLowerCase());
 
     const categories = ['All', 'Marketplaces', 'Electronics', 'Health', 'Beauty', 'Fashion', 'Grocery', 'Home', 'Sports', 'Baby'];
+
+    if (denied) {
+        return (
+            <div className="auth-page">
+                <div className="auth-card">
+                    <div className="auth-header">
+                        <span className="auth-icon">🚫</span>
+                        <h2>Not allowed</h2>
+                        <p>{user?.email} is logged in, but this account can't use the admin dashboard.</p>
+                    </div>
+                    <p className="auth-footer">
+                        Site owner? Your user ID is <code>{user?.id}</code>
+                    </p>
+                    <p className="auth-footer"><Link to="/">Back to search</Link></p>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="admin-container">
