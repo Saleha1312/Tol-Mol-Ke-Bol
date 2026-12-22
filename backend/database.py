@@ -7,10 +7,12 @@ SerpAPI every time).
 
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 from supabase_client import get_client
 
 CACHE_TIMEOUT = 3.0  # seconds
+CACHE_TTL = timedelta(hours=1)  # prices change; don't serve old results
 
 
 async def get_cached_search(query: str):
@@ -20,7 +22,10 @@ async def get_cached_search(query: str):
             client.select(
                 "search_cache",
                 columns="results",
-                filters={"query": f"eq.{query}"},
+                filters={
+                    "query": f"eq.{query}",
+                    "cached_at": f"gt.{(datetime.now(timezone.utc) - CACHE_TTL).isoformat()}",
+                },
                 limit=1,
             ),
             timeout=CACHE_TIMEOUT,
@@ -45,7 +50,11 @@ async def set_cached_search(query: str, results: list):
         await asyncio.wait_for(
             client.upsert(
                 "search_cache",
-                records=[{"query": query, "results": results}],
+                records=[{
+                    "query": query,
+                    "results": results,
+                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                }],
                 on_conflict="query",
                 return_representation=False,
             ),

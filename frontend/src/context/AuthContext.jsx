@@ -55,6 +55,11 @@ export function AuthProvider({ children }) {
         if (error) {
             throw error;
         }
+        // Supabase hides whether an email is registered: for an existing
+        // account it returns a user with no identities and no session.
+        if (!data?.session && data?.user && (data.user.identities ?? []).length === 0) {
+            throw new Error('An account with this email already exists. Please log in instead.');
+        }
         // No session yet means Supabase emailed a confirmation code.
         if (data?.session) {
             setUser(toAppUser(data.user));
