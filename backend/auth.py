@@ -38,7 +38,7 @@ _keys: Dict[str, Any] = {}          # kid -> public key
 _keys_fetched_at = 0.0
 _keys_failed_at = 0.0
 _keys_lock = asyncio.Lock()
-_remote_ok: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_remote_ok: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # token hash -> (trusted until, user)
 
 
 def _unauthorized(detail: str = "Please log in to use Tol Mol Ke Bol.") -> HTTPException:
@@ -112,12 +112,20 @@ async def _verify_locally(token: str, kid: str, alg: str) -> Optional[Dict[str, 
     return _user_from_claims(claims)
 
 
+def _expiry(token: str) -> float:
+    """The token's own expiry time, or 0 if it can't be read. Doesn't verify it."""
+    try:
+        return float(jwt.decode(token, options={"verify_signature": False})["exp"])
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
+        return 0.0
+
+
 async def _verify_remotely(token: str) -> Dict[str, Any]:
     """Ask Supabase Auth who the token belongs to (fallback path)."""
     cache_key = hashlib.sha256(token.encode()).hexdigest()
     now = time.time()
     hit = _remote_ok.get(cache_key)
-    if hit and now - hit[0] < _REMOTE_TTL:
+    if hit and now < hit[0]:
         return hit[1]
     if not SUPABASE_SERVICE_ROLE_KEY:
         raise _unavailable()
@@ -138,7 +146,8 @@ async def _verify_remotely(token: str) -> Dict[str, Any]:
         raise _unauthorized()
     if len(_remote_ok) >= _CACHE_MAX:
         _remote_ok.clear()
-    _remote_ok[cache_key] = (now, user)
+    # Never trust a cached answer past the token's own expiry.
+    _remote_ok[cache_key] = (min(now + _REMOTE_TTL, _expiry(token)), user)
     return user
 
 

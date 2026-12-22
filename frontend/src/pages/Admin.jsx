@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import API from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +10,7 @@ export default function Admin() {
     const [reports, setReports] = useState(null);
     const [stores, setStores] = useState([]);
     const [settings, setSettings] = useState({ amazon_tracking_id: '', earnkaro_affiliate_id: '' });
+    const [loadedSettings, setLoadedSettings] = useState(settings); // what the form showed before any edits
     const [loading, setLoading] = useState(true);
     const [message, setMessage] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('All');
@@ -32,39 +33,63 @@ export default function Admin() {
         return true;
     };
 
+    // Starting a new load cancels the previous one, so a late reply can't replace newer data.
+    const currentTab = useRef(activeTab);
+    const activeFetch = useRef(null);
+    const storeChanges = useRef(0); // store on/off changes saved so far
+
     const fetchData = async () => {
+        const tab = currentTab.current;
+        activeFetch.current?.abort();
+        const { signal } = (activeFetch.current = new AbortController());
+        const changesAtStart = storeChanges.current;
         setLoading(true);
         try {
-            if (activeTab === 'reports') {
-                const res = await API.get('/api/affiliate/admin/reports');
+            if (tab === 'reports') {
+                const res = await API.get('/api/affiliate/admin/reports', { signal });
                 setReports(res.data);
-            } else if (activeTab === 'stores') {
-                const res = await API.get('/api/affiliate/admin/stores');
+            } else if (tab === 'stores') {
+                const res = await API.get('/api/affiliate/admin/stores', { signal });
+                // A store was switched on or off meanwhile, so this list may be out of date.
+                if (storeChanges.current !== changesAtStart) return await fetchData();
                 setStores(res.data);
-            } else if (activeTab === 'settings') {
-                const res = await API.get('/api/affiliate/admin/settings');
-                setSettings({
+            } else if (tab === 'settings') {
+                const res = await API.get('/api/affiliate/admin/settings', { signal });
+                const loaded = {
                     amazon_tracking_id: res.data.amazon_tracking_id || 'tolmolkebol-21',
                     earnkaro_affiliate_id: res.data.earnkaro_affiliate_id || ''
-                });
+                };
+                setSettings(loaded);
+                setLoadedSettings(loaded);
             }
         } catch (err) {
-            if (handleDenied(err)) return;
+            if (signal.aborted || handleDenied(err)) return;
             console.error('Error fetching admin data:', err);
             setMessage('Failed to load dashboard data. Please verify backend is running.');
         } finally {
-            setLoading(false);
+            if (!signal.aborted) setLoading(false);
         }
     };
 
     useEffect(() => {
+        currentTab.current = activeTab;
         fetchData();
     }, [activeTab]);
 
     const handleSaveSettings = async (e) => {
         e.preventDefault();
+        // Send only the edited fields, so a page left open elsewhere can't undo the others.
+        const changed = Object.fromEntries(
+            Object.entries(settings).filter(([key, value]) => value !== loadedSettings[key])
+        );
+        if (Object.keys(changed).length === 0) {
+            setMessage('No changes to save.');
+            setTimeout(() => setMessage(''), 4000);
+            return;
+        }
         try {
-            await API.post('/api/affiliate/admin/settings', settings);
+            await API.post('/api/affiliate/admin/settings', changed);
+            setLoadedSettings(prev => ({ ...prev, ...changed }));
             setMessage('✅ Affiliate tracking IDs updated successfully.');
             setTimeout(() => setMessage(''), 4000);
         } catch (err) {
@@ -76,6 +101,7 @@ export default function Admin() {
     const handleToggleStore = async (id, currentStatus) => {
         try {
             await API.post(`/api/affiliate/admin/stores/${id}/toggle?status=${!currentStatus}`);
+            storeChanges.current += 1;
             setStores(prev => prev.map(s => s.id === id ? { ...s, status: !currentStatus } : s));
         } catch (err) {
             if (handleDenied(err)) return;
