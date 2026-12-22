@@ -46,7 +46,7 @@ app.add_middleware(
 )
 
 # ── Auth is handled by Supabase Auth in the frontend ─────────
-from affiliate import router as affiliate_router
+from affiliate import router as affiliate_router, belongs_to_store
 app.include_router(affiliate_router, prefix="/api/affiliate", tags=["Affiliate"])
 
 # ── Config & Forbidden Blocklists ─────────────────────────────────
@@ -222,6 +222,10 @@ def get_default_image(store_key: str) -> str:
     return "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&h=400&fit=crop"
 
 
+# Bump when result filtering changes, so older cached results are ignored.
+CACHE_VERSION = "v2"
+
+
 def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
     """Drop store offers whose price is not what the buyer will pay today.
 
@@ -230,10 +234,13 @@ def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
     """
     if price <= 0:
         return False
-    text = " ".join(
-        str(v) for v in [offer.get("price", ""), *(offer.get("details_and_offers") or [])]
-    ).lower()
-    if "out of stock" in text or "/mo" in text or "per month" in text or "emi" in text.split():
+    details = " ".join(str(v) for v in (offer.get("details_and_offers") or [])).lower()
+    if "out of stock" in details or "currently unavailable" in details:
+        return False
+    # "No cost EMI available" in the details is fine; a price that *is* the
+    # monthly instalment (e.g. "₹125/mo") is not.
+    price_text = str(offer.get("price", "")).lower()
+    if re.search(r"/\s*mo\b|month|\bemi\b", price_text):
         return False
     # A price far below the product's own listed price is a stale or wrong listing.
     if isinstance(main_price, (int, float)) and main_price > 0 and price < 0.4 * main_price:
@@ -328,7 +335,7 @@ async def search_groceries(
     if not SERPAPI_KEY:
         results = []
     else:
-        cached_results = await get_cached_search(q)
+        cached_results = await get_cached_search(f"{CACHE_VERSION}:{q}")
         if cached_results:
             results = cached_results
         else:
@@ -379,6 +386,17 @@ async def search_groceries(
                         except ValueError:
                             price_val = 0.0
                     original_link = unwrap_direct_url(item.get("link") or item.get("product_link", ""))
+                    main_offer_info = {
+                        "price": item.get("price", ""),
+                        "details_and_offers": [
+                            *(item.get("extensions") or []),
+                            str(item.get("delivery") or ""),
+                        ],
+                    }
+                    if not is_trustworthy_offer(main_offer_info, float(price_val or 0), None):
+                        main_key = None
+                        main_price = None  # not a safe yardstick for other stores
+                if main_key:
                     offers_to_process.append({
                         "store_key": main_key,
                         "source": source,
@@ -459,7 +477,7 @@ async def search_groceries(
             if not results:
                 results = []
             else:
-                await set_cached_search(q, results)
+                await set_cached_search(f"{CACHE_VERSION}:{q}", results)
 
     # Filter by category if requested (`All` -> no filter)
     if category and isinstance(category, str) and category.lower() != "all":
@@ -581,9 +599,18 @@ async def fetch_store_price(client: httpx.AsyncClient, url: str) -> Optional[flo
     if not store:
         return None
     try:
-        res = await client.get(url, headers=HEADERS, follow_redirects=True, timeout=10.0)
-        if res.status_code == 200:
-            return extract_price_from_html(res.text, store)
+        # Follow redirects ourselves so every hop stays on the store's own
+        # domain; never let a caller-supplied link reach other hosts.
+        for _ in range(4):
+            if not belongs_to_store(url, store) or urlparse(url).scheme != "https":
+                return None
+            res = await client.get(url, headers=HEADERS, follow_redirects=False, timeout=10.0)
+            if res.is_redirect and res.headers.get("location"):
+                url = str(res.url.join(res.headers["location"]))
+                continue
+            if res.status_code == 200:
+                return extract_price_from_html(res.text, store)
+            return None
     except Exception:
         pass
     return None

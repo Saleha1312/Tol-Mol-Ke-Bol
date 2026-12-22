@@ -146,10 +146,12 @@ All tables have Row Level Security on with no public policies: only the backend'
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/` | Health check |
-| GET | `/search?q=rice` | Search & compare prices (max 200 chars) |
-| POST | `/verify-prices` | Re-check prices on store pages |
+| GET | `/search?q=rice` | Search & compare prices (max 200 chars). **Login required** |
+| POST | `/verify-prices` | Re-check prices on store pages. **Login required** |
 | GET | `/api/affiliate/redirect` | Buy Now redirect with affiliate tracking |
 | GET/POST/PUT/DELETE | `/api/affiliate/admin/...` | Store, settings and reports management |
+
+**Login required** routes need the user's Supabase session token: `Authorization: Bearer <Supabase access token>`. Without a valid one they return `401`. The frontend adds the header automatically after sign up or log in. The backend checks the token's signature with Supabase's published public keys, so searching keeps working if Supabase Auth is briefly unreachable.
 
 ## Known Limitations
 
