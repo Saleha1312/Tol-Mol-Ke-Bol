@@ -9,16 +9,20 @@ is slow or down (the keys are cached; see AGENTS.md).
 
 If a token was signed some other way (for example the legacy shared
 secret), we fall back to asking Supabase Auth who it belongs to.
+
+Admin routes use `require_admin`, which also checks the user's Supabase id
+against the ADMIN_USER_IDS environment variable (comma-separated).
 """
 
 import asyncio
 import hashlib
+import os
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 import httpx  # pyrefly: ignore [missing-import]
 import jwt  # pyrefly: ignore [missing-import]
-from fastapi import Header, HTTPException  # pyrefly: ignore [missing-import]
+from fastapi import Depends, Header, HTTPException  # pyrefly: ignore [missing-import]
 
 from supabase_client import SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
@@ -28,6 +32,7 @@ _JWKS_TTL = 3600.0       # refresh the public keys hourly
 _JWKS_RETRY = 30.0       # after a failed fetch, wait before trying again
 _REMOTE_TTL = 60.0       # trust a remotely checked token this long
 _CACHE_MAX = 5000
+_CLOCK_LEEWAY = 10       # seconds our clock may differ from Supabase's, or fresh logins fail
 
 _keys: Dict[str, Any] = {}          # kid -> public key
 _keys_fetched_at = 0.0
@@ -97,6 +102,7 @@ async def _verify_locally(token: str, kid: str, alg: str) -> Optional[Dict[str, 
             algorithms=[alg],
             audience="authenticated",
             issuer=_ISSUER,
+            leeway=_CLOCK_LEEWAY,
             options={"require": ["exp", "sub"]},
         )
     except jwt.ExpiredSignatureError:
@@ -159,3 +165,21 @@ async def require_user(authorization: Optional[str] = Header(default=None)) -> D
         if user is not None:
             return user
     return await _verify_remotely(token)
+
+
+def _admin_user_ids() -> Set[str]:
+    raw = os.getenv("ADMIN_USER_IDS", "")
+    return {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+async def require_admin(user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    """FastAPI dependency: returns the logged-in admin, else raises 401 or 403.
+
+    Admins are listed by Supabase user id, not by email: "Confirm email" is
+    off, so anyone can sign up with an address they don't own. Supabase
+    assigns the id and users can't choose or change it. If ADMIN_USER_IDS is
+    unset or empty, nobody is an admin.
+    """
+    if str(user.get("id") or "").lower() not in _admin_user_ids():
+        raise HTTPException(status_code=403, detail="This account is not allowed to use the admin dashboard.")
+    return user

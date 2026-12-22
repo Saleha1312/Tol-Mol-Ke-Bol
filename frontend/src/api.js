@@ -6,7 +6,7 @@ const API = axios.create({
 });
 
 // Send the logged-in user's Supabase access token; the backend requires it
-// for /search and /verify-prices. getSession() refreshes it when needed.
+// for /search, /verify-prices and the admin routes. getSession() refreshes it when needed.
 API.interceptors.request.use(async (config) => {
     const { data } = await supabase.auth.getSession();
     const token = data?.session?.access_token;
