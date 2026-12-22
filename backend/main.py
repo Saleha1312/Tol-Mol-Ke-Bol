@@ -5,12 +5,13 @@ from urllib.parse import quote, urlparse, unquote, parse_qs
 from typing import List, Optional, Dict, Any
 
 import httpx  # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, HTTPException, Query  # pyrefly: ignore [missing-import]
+from fastapi import Depends, FastAPI, HTTPException, Query  # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware  # pyrefly: ignore [missing-import]
 from pydantic import BaseModel  # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv  # pyrefly: ignore [missing-import]
 
 from database import get_cached_search, set_cached_search
+from auth import require_user
 
 load_dotenv()
 
@@ -45,7 +46,7 @@ app.add_middleware(
 )
 
 # ── Auth is handled by Supabase Auth in the frontend ─────────
-from affiliate import router as affiliate_router
+from affiliate import router as affiliate_router, belongs_to_store
 app.include_router(affiliate_router, prefix="/api/affiliate", tags=["Affiliate"])
 
 # ── Config & Forbidden Blocklists ─────────────────────────────────
@@ -221,6 +222,32 @@ def get_default_image(store_key: str) -> str:
     return "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&h=400&fit=crop"
 
 
+# Bump when result filtering changes, so older cached results are ignored.
+CACHE_VERSION = "v2"
+
+
+def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
+    """Drop store offers whose price is not what the buyer will pay today.
+
+    Google keeps listing sellers that are out of stock (often with a stale
+    price), and some show a monthly EMI amount instead of the full price.
+    """
+    if price <= 0:
+        return False
+    details = " ".join(str(v) for v in (offer.get("details_and_offers") or [])).lower()
+    if "out of stock" in details or "currently unavailable" in details:
+        return False
+    # "No cost EMI available" in the details is fine; a price that *is* the
+    # monthly instalment (e.g. "₹125/mo") is not.
+    price_text = str(offer.get("price", "")).lower()
+    if re.search(r"/\s*mo\b|month|\bemi\b", price_text):
+        return False
+    # A price far below the product's own listed price is a stale or wrong listing.
+    if isinstance(main_price, (int, float)) and main_price > 0 and price < 0.4 * main_price:
+        return False
+    return True
+
+
 async def resolve_immersive_store_data(
     client: httpx.AsyncClient,
     items: List[dict],
@@ -293,7 +320,8 @@ def health_check():
 @app.get("/search", response_model=List[Product])
 async def search_groceries(
     q: str = Query(..., min_length=1, max_length=200, description="Query for physical consumer products"),
-    category: Optional[str] = Query(None, description="Optional category filter")
+    category: Optional[str] = Query(None, description="Optional category filter"),
+    _user: dict = Depends(require_user),
 ):
     q = q.strip()
     
@@ -307,7 +335,7 @@ async def search_groceries(
     if not SERPAPI_KEY:
         results = []
     else:
-        cached_results = await get_cached_search(q)
+        cached_results = await get_cached_search(f"{CACHE_VERSION}:{q}")
         if cached_results:
             results = cached_results
         else:
@@ -325,7 +353,6 @@ async def search_groceries(
                         return []
                     data = res.json()
                     shopping_results = data.get("shopping_results", [])
-                    inline_results = data.get("inline_shopping_results", [])
 
                     try:
                         immersive_data = await resolve_immersive_store_data(client, shopping_results)
@@ -333,16 +360,6 @@ async def search_groceries(
                         immersive_data = {}
             except Exception:
                 return []
-
-            direct_links = {}
-            for item in inline_results:
-                link = unwrap_direct_url(item.get("link", ""))
-                if not link:
-                    continue
-                parsed = urlparse(link)
-                store_key = detect_store_from_hostname(parsed.hostname or "")
-                if store_key:
-                    direct_links[store_key] = link
 
             seen = set()
             results = []
@@ -354,6 +371,8 @@ async def search_groceries(
 
                 # Collect potential store offers for this item
                 offers_to_process = []
+
+                main_price = item.get("extracted_price")
 
                 # 1. Main seller on SerpAPI item
                 main_key = detect_store_key(title, source)
@@ -367,6 +386,17 @@ async def search_groceries(
                         except ValueError:
                             price_val = 0.0
                     original_link = unwrap_direct_url(item.get("link") or item.get("product_link", ""))
+                    main_offer_info = {
+                        "price": item.get("price", ""),
+                        "details_and_offers": [
+                            *(item.get("extensions") or []),
+                            str(item.get("delivery") or ""),
+                        ],
+                    }
+                    if not is_trustworthy_offer(main_offer_info, float(price_val or 0), None):
+                        main_key = None
+                        main_price = None  # not a safe yardstick for other stores
+                if main_key:
                     offers_to_process.append({
                         "store_key": main_key,
                         "source": source,
@@ -386,6 +416,8 @@ async def search_groceries(
                                 s_price_val = float(s_price) if s_price else 0.0
                             except (ValueError, TypeError):
                                 s_price_val = 0.0
+                            if not is_trustworthy_offer(s, s_price_val, main_price):
+                                continue
 
                             offers_to_process.append({
                                 "store_key": s_key,
@@ -419,15 +451,15 @@ async def search_groceries(
                     dedup_key = f"{title.lower()}_{store_display}"
                     if dedup_key in seen:
                         continue
-                    seen.add(dedup_key)
 
+                    # Only list offers that point at this product's own page on
+                    # the store, so Buy Now always opens the exact item. (Never
+                    # borrow another product's link from the same store.)
                     off_link = offer["link"]
-                    if off_link and is_direct_product_url(off_link, sk):
-                        product_link = off_link
-                    elif direct_links.get(sk):
-                        product_link = direct_links[sk]
-                    else:
-                        product_link = build_store_link(sk, title, off_link)
+                    if not (off_link and is_direct_product_url(off_link, sk)):
+                        continue
+                    product_link = off_link
+                    seen.add(dedup_key)
 
                     price_display = f"₹{pv:,.2f}".rstrip('0').rstrip('.') if pv == int(pv) else f"₹{pv:,.2f}"
                     img_final = image_url or get_default_image(sk)
@@ -445,7 +477,7 @@ async def search_groceries(
             if not results:
                 results = []
             else:
-                await set_cached_search(q, results)
+                await set_cached_search(f"{CACHE_VERSION}:{q}", results)
 
     # Filter by category if requested (`All` -> no filter)
     if category and isinstance(category, str) and category.lower() != "all":
@@ -567,9 +599,18 @@ async def fetch_store_price(client: httpx.AsyncClient, url: str) -> Optional[flo
     if not store:
         return None
     try:
-        res = await client.get(url, headers=HEADERS, follow_redirects=True, timeout=10.0)
-        if res.status_code == 200:
-            return extract_price_from_html(res.text, store)
+        # Follow redirects ourselves so every hop stays on the store's own
+        # domain; never let a caller-supplied link reach other hosts.
+        for _ in range(4):
+            if not belongs_to_store(url, store) or urlparse(url).scheme != "https":
+                return None
+            res = await client.get(url, headers=HEADERS, follow_redirects=False, timeout=10.0)
+            if res.is_redirect and res.headers.get("location"):
+                url = str(res.url.join(res.headers["location"]))
+                continue
+            if res.status_code == 200:
+                return extract_price_from_html(res.text, store)
+            return None
     except Exception:
         pass
     return None
@@ -587,7 +628,7 @@ class VerifiedProduct(BaseModel):
 
 
 @app.post("/verify-prices", response_model=List[VerifiedProduct])
-async def verify_prices(req: VerifyRequest):
+async def verify_prices(req: VerifyRequest, _user: dict = Depends(require_user)):
     """Fetch actual store pages in parallel and extract real prices."""
     async with httpx.AsyncClient(timeout=12.0) as client:
         tasks = []
