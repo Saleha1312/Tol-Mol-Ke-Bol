@@ -78,6 +78,14 @@ def run_tests():
     assert calls[0][2]["records"][0]["tracking_parameters"] == '{"a": "b"}'
     print("Store saves match on store_name and keep unsent tracking parameters.")
 
+    for method, path in (("POST", "/stores"), ("PUT", "/stores/1")):
+        _, calls = send(ok, method, path, {**STORE, "store_name": "  Test Store ", "priority": 0})
+        saved = calls[0][2]["records"][0] if method == "POST" else calls[0][2]["data"]
+        assert saved["store_name"] == "Test Store" and saved["priority"] == 0, saved
+        resp, calls = send(ok, method, path, {**STORE, "store_name": "   "})
+        assert resp.status_code == 422 and not calls
+    print("Store names are trimmed, blank names refused, and priority 0 is kept.")
+
     print("\nAll admin checks passed.")
 
 

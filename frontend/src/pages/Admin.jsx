@@ -128,17 +128,25 @@ export default function Admin() {
     const handleSaveStore = async (e) => {
         e.preventDefault();
         setStoreError('');
-        // Saving is an upsert by name, so "Add" must not overwrite an existing store.
-        const name = storeForm.store_name.trim().toLowerCase();
-        if (editingStore.isNew && stores.some(s => s.store_name.toLowerCase() === name)) {
-            setStoreError(`❌ ${storeForm.store_name} already exists. Use Edit in the store list instead.`);
+        const name = storeForm.store_name.trim();
+        if (!name) {
+            setStoreError('❌ Enter a store name.');
+            return;
+        }
+        // Adding is an upsert by name, so it must not overwrite an existing store.
+        if (editingStore.isNew && stores.some(s => s.store_name.trim().toLowerCase() === name.toLowerCase())) {
+            setStoreError(`❌ ${name} already exists. Use Edit in the store list instead.`);
             return;
         }
         try {
-            await API.post('/api/affiliate/admin/stores', storeForm);
+            if (editingStore.isNew) {
+                await API.post('/api/affiliate/admin/stores', storeForm);
+            } else {
+                await API.put(`/api/affiliate/admin/stores/${editingStore.id}`, storeForm);
+            }
             setEditingStore(null);
             fetchData();
-            setMessage({ text: `✅ Store ${storeForm.store_name} saved successfully.` });
+            setMessage({ text: `✅ Store ${name} saved successfully.` });
         } catch (err) {
             if (handleDenied(err)) return;
             setStoreError(errorText(err, 'Failed to save store details.'));
@@ -154,7 +162,7 @@ export default function Admin() {
                 affiliate_type: store.affiliate_type,
                 affiliate_base_url: store.affiliate_base_url,
                 category: store.category || 'Marketplaces',
-                priority: store.priority || 80,
+                priority: store.priority ?? 80,
                 status: store.status
             });
         } else {

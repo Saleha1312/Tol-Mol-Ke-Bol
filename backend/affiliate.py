@@ -15,10 +15,10 @@ import asyncio
 import json
 import re
 from urllib.parse import quote, urlparse, parse_qs, urlencode, urlunparse
-from typing import Any, Awaitable, Dict, Optional, Set
+from typing import Annotated, Any, Awaitable, Dict, Optional, Set
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 import httpx
 
 from auth import require_admin
@@ -241,7 +241,7 @@ class SettingsUpdate(BaseModel):
     earnkaro_affiliate_id: Optional[str] = None
 
 class StoreCreateUpdate(BaseModel):
-    store_name: str
+    store_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     affiliate_type: str = "EarnKaro"
     affiliate_base_url: str
     category: str = "Marketplaces"
