@@ -1,14 +1,38 @@
+"""Search result cache in Supabase (search_cache table).
+
+The cache is optional: if the database is missing, slow or down, reads
+return None and writes are skipped, so search still works (it just calls
+SerpAPI every time).
+"""
+
+import asyncio
 import json
-from insforge_client import get_client
+from datetime import datetime, timedelta, timezone
+
+from supabase_client import get_client
+
+CACHE_TIMEOUT = 3.0  # seconds
+CACHE_TTL = timedelta(hours=1)  # prices change; don't serve old results
+
 
 async def get_cached_search(query: str):
-    client = get_client()
-    result = await client.select(
-        "search_cache",
-        columns="results",
-        filters={"query": f"eq.{query}"},
-        limit=1,
-    )
+    try:
+        client = get_client()
+        result = await asyncio.wait_for(
+            client.select(
+                "search_cache",
+                columns="results",
+                filters={
+                    "query": f"eq.{query}",
+                    "cached_at": f"gt.{(datetime.now(timezone.utc) - CACHE_TTL).isoformat()}",
+                },
+                limit=1,
+            ),
+            timeout=CACHE_TIMEOUT,
+        )
+    except Exception as exc:
+        print(f"[cache] read skipped: {exc!r}")
+        return None
     if result["error"] or not result["data"]:
         return None
     row = result["data"]
@@ -21,11 +45,20 @@ async def get_cached_search(query: str):
 
 
 async def set_cached_search(query: str, results: list):
-    client = get_client()
-    await client.upsert(
-        "search_cache",
-        records=[{
-            "query": query,
-            "results": json.dumps(results),
-        }],
-    )
+    try:
+        client = get_client()
+        await asyncio.wait_for(
+            client.upsert(
+                "search_cache",
+                records=[{
+                    "query": query,
+                    "results": results,
+                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                }],
+                on_conflict="query",
+                return_representation=False,
+            ),
+            timeout=CACHE_TIMEOUT,
+        )
+    except Exception as exc:
+        print(f"[cache] write skipped: {exc!r}")

@@ -21,7 +21,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 import httpx
 
-from insforge_client import get_client
+from supabase_client import get_client
 from stores_catalog import STORE_DISPLAY_NAMES, STORE_CATEGORIES
 from affiliate_config import STORE_AFFILIATE, get_affiliate_link, get_provider
 from earnkaro import amazon_product_link, earnkaro_product_link, clean_product_url
@@ -124,7 +124,7 @@ async def affiliate_redirect(
         raise HTTPException(status_code=404, detail=f"No affiliate config for {store}.")
 
     # Check store status in DB. The database is optional here: if it can't
-    # be reached (missing INSFORGE_API_KEY, outage), skip the check and the
+    # be reached (missing Supabase keys, outage), skip the check and the
     # click log below, but still send the shopper to the store.
     try:
         client = get_client()
