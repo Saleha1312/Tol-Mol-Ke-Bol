@@ -15,7 +15,7 @@ import asyncio
 import json
 import re
 from urllib.parse import quote, urlparse, parse_qs, urlencode, urlunparse
-from typing import Optional, Dict, Any, Set
+from typing import Any, Awaitable, Dict, Optional, Set
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -249,6 +249,35 @@ class StoreCreateUpdate(BaseModel):
     priority: int = 80
     tracking_parameters: Optional[Dict[str, Any]] = Field(default_factory=dict)
 
+async def _write(request: Awaitable[Dict[str, Any]], must_match: bool = False) -> None:
+    """Await a database write and raise an HTTP error if it did not happen.
+
+    The client returns database errors instead of raising them. With
+    `must_match`, a write that changed no rows (unknown id) is a 404.
+    """
+    try:
+        result = await request
+    except httpx.HTTPError as exc:
+        print(f"[admin] database unreachable: {exc!r}")
+        raise HTTPException(status_code=503, detail="The database can't be reached right now. Try again in a minute.")
+    error = result["error"]
+    if error:
+        print(f"[admin] write failed: {error}")
+        if error.startswith("409"):
+            raise HTTPException(status_code=409, detail="Another store already has this name.")
+        raise HTTPException(status_code=502, detail="The database rejected the change, so nothing was saved.")
+    if must_match and not result["data"]:
+        raise HTTPException(status_code=404, detail="This store no longer exists. Reload the page.")
+
+
+def _store_record(payload: StoreCreateUpdate) -> Dict[str, Any]:
+    record = payload.model_dump(exclude={"tracking_parameters"})
+    # The dashboard form doesn't send these: leave the stored ones alone.
+    if "tracking_parameters" in payload.model_fields_set:
+        record["tracking_parameters"] = json.dumps(payload.tracking_parameters or {})
+    return record
+
+
 @admin_router.get("/settings")
 async def get_settings():
     client = get_client()
@@ -266,7 +295,7 @@ async def update_settings(payload: SettingsUpdate):
     if payload.earnkaro_affiliate_id is not None:
         records.append({"key": "earnkaro_affiliate_id", "value": payload.earnkaro_affiliate_id})
     if records:
-        await client.upsert("affiliate_settings", records=records)
+        await _write(client.upsert("affiliate_settings", records=records))
     return {"status": "success"}
 
 @admin_router.get("/stores")
@@ -292,55 +321,40 @@ async def get_stores():
 @admin_router.post("/stores")
 async def create_or_update_store(payload: StoreCreateUpdate):
     client = get_client()
-    await client.upsert(
+    await _write(client.upsert(
         "affiliate_stores",
-        records=[{
-            "store_name": payload.store_name,
-            "affiliate_type": payload.affiliate_type,
-            "affiliate_base_url": payload.affiliate_base_url,
-            "category": payload.category,
-            "status": payload.status,
-            "priority": payload.priority,
-            "tracking_parameters": json.dumps(payload.tracking_parameters or {}),
-        }],
-    )
+        records=[_store_record(payload)],
+        on_conflict="store_name",
+    ))
     return {"status": "success", "store_name": payload.store_name}
 
 @admin_router.put("/stores/{store_id}")
 async def update_store(store_id: int, payload: StoreCreateUpdate):
     client = get_client()
-    await client.update(
+    await _write(client.update(
         "affiliate_stores",
-        data={
-            "store_name": payload.store_name,
-            "affiliate_type": payload.affiliate_type,
-            "affiliate_base_url": payload.affiliate_base_url,
-            "category": payload.category,
-            "status": payload.status,
-            "priority": payload.priority,
-            "tracking_parameters": json.dumps(payload.tracking_parameters or {}),
-        },
+        data=_store_record(payload),
         filters={"id": f"eq.{store_id}"},
-    )
+    ), must_match=True)
     return {"status": "success"}
 
 @admin_router.post("/stores/{store_id}/toggle")
 async def toggle_store(store_id: int, status: bool):
     client = get_client()
-    await client.update(
+    await _write(client.update(
         "affiliate_stores",
         data={"status": status},
         filters={"id": f"eq.{store_id}"},
-    )
+    ), must_match=True)
     return {"status": "success"}
 
 @admin_router.delete("/stores/{store_id}")
 async def delete_store(store_id: int):
     client = get_client()
-    await client.delete(
+    await _write(client.delete(
         "affiliate_stores",
         filters={"id": f"eq.{store_id}"},
-    )
+    ), must_match=True)
     return {"status": "success"}
 
 @admin_router.get("/reports")
