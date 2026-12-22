@@ -105,6 +105,9 @@ export default function Admin() {
             setStores(prev => prev.map(s => s.id === id ? { ...s, status: !currentStatus } : s));
         } catch (err) {
             if (handleDenied(err)) return;
+            // The change may have been saved even though the reply was lost: show the real status.
+            storeChanges.current += 1;
+            if (currentTab.current === 'stores') fetchData();
             alert('Failed to update store status');
         }
     };
