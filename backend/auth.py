@@ -61,7 +61,8 @@ async def _refresh_keys(force: bool = False) -> None:
             resp.raise_for_status()
             keys = {}
             for jwk in resp.json().get("keys", []):
-                if jwk.get("kid"):
+                # Public keys only: never accept a shared-secret (oct) key here.
+                if jwk.get("kid") and jwk.get("kty") in ("EC", "RSA", "OKP"):
                     keys[jwk["kid"]] = jwt.PyJWK(jwk).key
             _keys = keys
             _keys_fetched_at = time.time()
