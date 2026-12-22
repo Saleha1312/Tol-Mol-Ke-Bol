@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export default function Login() {
@@ -9,6 +9,8 @@ export default function Login() {
     const [loading, setLoading] = useState(false);
     const { login } = useAuth();
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const expired = searchParams.get('expired') === '1';
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -33,6 +35,7 @@ export default function Login() {
                     <p>Log in to your account</p>
                 </div>
 
+                {!error && expired && <div className="auth-error">Your session has expired. Please log in again.</div>}
                 {error && <div className="auth-error">{error}</div>}
 
                 <form onSubmit={handleSubmit} className="auth-form" id="login-form">

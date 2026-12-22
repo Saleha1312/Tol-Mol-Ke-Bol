@@ -5,12 +5,13 @@ from urllib.parse import quote, urlparse, unquote, parse_qs
 from typing import List, Optional, Dict, Any
 
 import httpx  # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, HTTPException, Query  # pyrefly: ignore [missing-import]
+from fastapi import Depends, FastAPI, HTTPException, Query  # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware  # pyrefly: ignore [missing-import]
 from pydantic import BaseModel  # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv  # pyrefly: ignore [missing-import]
 
 from database import get_cached_search, set_cached_search
+from auth import require_user
 
 load_dotenv()
 
@@ -221,6 +222,25 @@ def get_default_image(store_key: str) -> str:
     return "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&h=400&fit=crop"
 
 
+def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
+    """Drop store offers whose price is not what the buyer will pay today.
+
+    Google keeps listing sellers that are out of stock (often with a stale
+    price), and some show a monthly EMI amount instead of the full price.
+    """
+    if price <= 0:
+        return False
+    text = " ".join(
+        str(v) for v in [offer.get("price", ""), *(offer.get("details_and_offers") or [])]
+    ).lower()
+    if "out of stock" in text or "/mo" in text or "per month" in text or "emi" in text.split():
+        return False
+    # A price far below the product's own listed price is a stale or wrong listing.
+    if isinstance(main_price, (int, float)) and main_price > 0 and price < 0.4 * main_price:
+        return False
+    return True
+
+
 async def resolve_immersive_store_data(
     client: httpx.AsyncClient,
     items: List[dict],
@@ -293,7 +313,8 @@ def health_check():
 @app.get("/search", response_model=List[Product])
 async def search_groceries(
     q: str = Query(..., min_length=1, max_length=200, description="Query for physical consumer products"),
-    category: Optional[str] = Query(None, description="Optional category filter")
+    category: Optional[str] = Query(None, description="Optional category filter"),
+    _user: dict = Depends(require_user),
 ):
     q = q.strip()
     
@@ -325,7 +346,6 @@ async def search_groceries(
                         return []
                     data = res.json()
                     shopping_results = data.get("shopping_results", [])
-                    inline_results = data.get("inline_shopping_results", [])
 
                     try:
                         immersive_data = await resolve_immersive_store_data(client, shopping_results)
@@ -333,16 +353,6 @@ async def search_groceries(
                         immersive_data = {}
             except Exception:
                 return []
-
-            direct_links = {}
-            for item in inline_results:
-                link = unwrap_direct_url(item.get("link", ""))
-                if not link:
-                    continue
-                parsed = urlparse(link)
-                store_key = detect_store_from_hostname(parsed.hostname or "")
-                if store_key:
-                    direct_links[store_key] = link
 
             seen = set()
             results = []
@@ -354,6 +364,8 @@ async def search_groceries(
 
                 # Collect potential store offers for this item
                 offers_to_process = []
+
+                main_price = item.get("extracted_price")
 
                 # 1. Main seller on SerpAPI item
                 main_key = detect_store_key(title, source)
@@ -386,6 +398,8 @@ async def search_groceries(
                                 s_price_val = float(s_price) if s_price else 0.0
                             except (ValueError, TypeError):
                                 s_price_val = 0.0
+                            if not is_trustworthy_offer(s, s_price_val, main_price):
+                                continue
 
                             offers_to_process.append({
                                 "store_key": s_key,
@@ -419,15 +433,15 @@ async def search_groceries(
                     dedup_key = f"{title.lower()}_{store_display}"
                     if dedup_key in seen:
                         continue
-                    seen.add(dedup_key)
 
+                    # Only list offers that point at this product's own page on
+                    # the store, so Buy Now always opens the exact item. (Never
+                    # borrow another product's link from the same store.)
                     off_link = offer["link"]
-                    if off_link and is_direct_product_url(off_link, sk):
-                        product_link = off_link
-                    elif direct_links.get(sk):
-                        product_link = direct_links[sk]
-                    else:
-                        product_link = build_store_link(sk, title, off_link)
+                    if not (off_link and is_direct_product_url(off_link, sk)):
+                        continue
+                    product_link = off_link
+                    seen.add(dedup_key)
 
                     price_display = f"₹{pv:,.2f}".rstrip('0').rstrip('.') if pv == int(pv) else f"₹{pv:,.2f}"
                     img_final = image_url or get_default_image(sk)
@@ -587,7 +601,7 @@ class VerifiedProduct(BaseModel):
 
 
 @app.post("/verify-prices", response_model=List[VerifiedProduct])
-async def verify_prices(req: VerifyRequest):
+async def verify_prices(req: VerifyRequest, _user: dict = Depends(require_user)):
     """Fetch actual store pages in parallel and extract real prices."""
     async with httpx.AsyncClient(timeout=12.0) as client:
         tasks = []
