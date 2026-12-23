@@ -102,9 +102,13 @@ def amazon_product_link(url: str, tag: str = AMAZON_ASSOCIATE_TAG) -> str:
 
 
 def clean_product_url(url: str) -> str:
-    """Drop third-party tracking params before sending a URL to EarnKaro."""
+    """Drop third-party tracking params and the #fragment from a product URL.
+
+    Google adds "#gmf" to AJIO links. EarnKaro accepts such a URL, but the
+    short link it returns opens an "Oops" error page instead of the product.
+    """
     parsed, params = _clean_query(url)
-    return urlunparse(parsed._replace(query=urlencode(params)))
+    return urlunparse(parsed._replace(query=urlencode(params), fragment=""))
 
 
 async def earnkaro_product_link(url: str, client_id: str = "anon") -> Optional[str]:
