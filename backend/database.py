@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 from supabase_client import get_client
 
 CACHE_TIMEOUT = 3.0  # seconds
-CACHE_TTL = timedelta(hours=1)  # prices change; don't serve old results
+CACHE_TTL = timedelta(hours=24)  # saves SerpAPI calls; prices can be up to a day old
+INCOMPLETE_TTL = timedelta(hours=1)  # some store lookups failed: retry sooner
 
 
 async def get_cached_search(query: str):
@@ -44,7 +45,8 @@ async def get_cached_search(query: str):
     return None
 
 
-async def set_cached_search(query: str, results: list):
+async def set_cached_search(query: str, results: list, ttl: timedelta = CACHE_TTL):
+    """Save results for `ttl` (at most CACHE_TTL) by dating the entry back."""
     try:
         client = get_client()
         await asyncio.wait_for(
@@ -53,7 +55,7 @@ async def set_cached_search(query: str, results: list):
                 records=[{
                     "query": query,
                     "results": results,
-                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                    "cached_at": (datetime.now(timezone.utc) - (CACHE_TTL - ttl)).isoformat(),
                 }],
                 on_conflict="query",
                 return_representation=False,

@@ -1,6 +1,7 @@
 import os
 import re
 import asyncio
+import weakref
 from urllib.parse import quote, urlparse, unquote, parse_qs
 from typing import List, Optional, Dict, Any
 
@@ -10,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware  # pyrefly: ignore [missing-i
 from pydantic import BaseModel  # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv  # pyrefly: ignore [missing-import]
 
-from database import get_cached_search, set_cached_search
+from database import INCOMPLETE_TTL, get_cached_search, set_cached_search
 from auth import require_user
 
 load_dotenv()
@@ -248,16 +249,30 @@ def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
     return True
 
 
+# Each product looked up costs one SerpAPI call, on top of the search itself.
+MAX_PRODUCT_LOOKUPS = 5
+
+
+def search_cache_key(query: str) -> str:
+    """Same key for "Boat  Airdopes" and "boat airdopes", to save SerpAPI calls."""
+    return f"{CACHE_VERSION}:{' '.join(query.lower().split())}"
+
+
 async def resolve_immersive_store_data(
     client: httpx.AsyncClient,
     items: List[dict],
 ) -> Dict[int, Dict[str, Any]]:
-    """Fetch google_immersive_product tokens in parallel to extract direct store URLs, live prices, and images."""
+    """Fetch google_immersive_product tokens in parallel to extract direct store URLs, live prices, and images.
+
+    A lookup that failed is returned as None.
+    """
     try:
         tasks = []
         item_indices = []
 
-        for i, item in enumerate(items[:15]):  # Process top items for optimal speed
+        for i, item in enumerate(items):
+            if len(tasks) >= MAX_PRODUCT_LOOKUPS:
+                break
             token_url = item.get("serpapi_immersive_product_api")
             if token_url:
                 parsed = urlparse(token_url)
@@ -284,6 +299,7 @@ async def resolve_immersive_store_data(
         resolved = {}
 
         for idx, resp in zip(item_indices, responses):
+            resolved[idx] = None  # stays None if this lookup failed
             if isinstance(resp, Exception) or getattr(resp, "status_code", 0) != 200:
                 continue
             try:
@@ -317,6 +333,167 @@ def health_check():
     return {"status": "ok", "service": "Tol Mol Ke Bol API", "mandate": "Physical consumer products only"}
 
 
+# One lock per search being looked up, so identical searches made at the same
+# moment share one set of SerpAPI calls. Unused locks are dropped automatically.
+_search_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+async def find_products(q: str) -> List[dict]:
+    """Offers for a query, from the cache if possible, else from SerpAPI."""
+    key = search_cache_key(q)
+    lock = _search_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _search_locks[key] = lock
+    async with lock:
+        cached_results = await get_cached_search(key)
+        if cached_results is not None:
+            return cached_results
+
+        params = {
+            "engine": "google_shopping",
+            "q": q,
+            "api_key": SERPAPI_KEY,
+            "gl": "in",
+            "hl": "en",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get("https://serpapi.com/search", params=params)
+                if res.status_code != 200:
+                    return []
+                data = res.json()
+                shopping_results = data.get("shopping_results", [])
+
+                try:
+                    immersive_data = await resolve_immersive_store_data(client, shopping_results)
+                except Exception:
+                    immersive_data = {}
+        except Exception:
+            return []
+
+        seen = set()
+        results = []
+
+        for i, item in enumerate(shopping_results):
+            title = item.get("title", "")
+            source = item.get("source", "")
+            imm_info = immersive_data.get(i)
+
+            # Collect potential store offers for this item
+            offers_to_process = []
+
+            main_price = item.get("extracted_price")
+
+            # 1. Main seller on SerpAPI item
+            main_key = detect_store_key(title, source)
+            if main_key:
+                price_val = item.get("extracted_price")
+                if price_val is None:
+                    price_str = item.get("price", "")
+                    price_clean = re.sub(r"[^\d.]", "", price_str)
+                    try:
+                        price_val = float(price_clean) if price_clean else 0.0
+                    except ValueError:
+                        price_val = 0.0
+                original_link = unwrap_direct_url(item.get("link") or item.get("product_link", ""))
+                main_offer_info = {
+                    "price": item.get("price", ""),
+                    "details_and_offers": [
+                        *(item.get("extensions") or []),
+                        str(item.get("delivery") or ""),
+                    ],
+                }
+                if not is_trustworthy_offer(main_offer_info, float(price_val or 0), None):
+                    main_key = None
+                    main_price = None  # not a safe yardstick for other stores
+            if main_key:
+                offers_to_process.append({
+                    "store_key": main_key,
+                    "source": source,
+                    "price": float(price_val),
+                    "link": original_link,
+                })
+
+            # 2. Additional store offers from immersive product details
+            if imm_info and imm_info.get("stores"):
+                for s in imm_info["stores"]:
+                    s_name = s.get("name", "")
+                    s_key = detect_store_key(title, s_name)
+                    if s_key:
+                        s_link = unwrap_direct_url(s.get("link", ""))
+                        s_price = s.get("extracted_price")
+                        try:
+                            s_price_val = float(s_price) if s_price else 0.0
+                        except (ValueError, TypeError):
+                            s_price_val = 0.0
+                        if not is_trustworthy_offer(s, s_price_val, main_price):
+                            continue
+
+                        offers_to_process.append({
+                            "store_key": s_key,
+                            "source": s_name,
+                            "price": s_price_val,
+                            "link": s_link,
+                        })
+
+            # Image resolution for this item
+            image_url = ""
+            if imm_info and imm_info.get("thumbnails"):
+                first_img = imm_info["thumbnails"][0]
+                if isinstance(first_img, str) and first_img:
+                    image_url = first_img
+                elif isinstance(first_img, dict) and first_img.get("link"):
+                    image_url = first_img["link"]
+
+            if not image_url:
+                image_url = item.get("thumbnail", "") or item.get("serpapi_thumbnail", "") or ""
+
+            # Process all collected target store offers
+            for offer in offers_to_process:
+                sk = offer["store_key"]
+                pv = offer["price"]
+                if pv <= 0:
+                    continue
+
+                store_display = STORE_DISPLAY_NAMES.get(sk, offer["source"])
+                cat_display = STORE_CATEGORIES.get(sk, "Marketplaces")
+
+                dedup_key = f"{title.lower()}_{store_display}"
+                if dedup_key in seen:
+                    continue
+
+                # Only list offers that point at this product's own page on
+                # the store, so Buy Now always opens the exact item. (Never
+                # borrow another product's link from the same store.)
+                off_link = offer["link"]
+                if not (off_link and is_direct_product_url(off_link, sk)):
+                    continue
+                product_link = off_link
+                seen.add(dedup_key)
+
+                price_display = f"₹{pv:,.2f}".rstrip('0').rstrip('.') if pv == int(pv) else f"₹{pv:,.2f}"
+                img_final = image_url or get_default_image(sk)
+
+                results.append({
+                    "title": title,
+                    "price": float(pv),
+                    "price_display": price_display,
+                    "store": store_display,
+                    "category": cat_display,
+                    "image": img_final,
+                    "link": product_link,
+                })
+
+        if None not in immersive_data.values():
+            # Includes "nothing found", so the same search isn't billed again.
+            await set_cached_search(key, results)
+        elif results:
+            # Some lookups failed: keep what we have, but retry soon.
+            await set_cached_search(key, results, ttl=INCOMPLETE_TTL)
+        return results
+
+
 @app.get("/search", response_model=List[Product])
 async def search_groceries(
     q: str = Query(..., min_length=1, max_length=200, description="Query for physical consumer products"),
@@ -335,149 +512,7 @@ async def search_groceries(
     if not SERPAPI_KEY:
         results = []
     else:
-        cached_results = await get_cached_search(f"{CACHE_VERSION}:{q}")
-        if cached_results:
-            results = cached_results
-        else:
-            params = {
-                "engine": "google_shopping",
-                "q": q,
-                "api_key": SERPAPI_KEY,
-                "gl": "in",
-                "hl": "en",
-            }
-            try:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    res = await client.get("https://serpapi.com/search", params=params)
-                    if res.status_code != 200:
-                        return []
-                    data = res.json()
-                    shopping_results = data.get("shopping_results", [])
-
-                    try:
-                        immersive_data = await resolve_immersive_store_data(client, shopping_results)
-                    except Exception:
-                        immersive_data = {}
-            except Exception:
-                return []
-
-            seen = set()
-            results = []
-
-            for i, item in enumerate(shopping_results):
-                title = item.get("title", "")
-                source = item.get("source", "")
-                imm_info = immersive_data.get(i)
-
-                # Collect potential store offers for this item
-                offers_to_process = []
-
-                main_price = item.get("extracted_price")
-
-                # 1. Main seller on SerpAPI item
-                main_key = detect_store_key(title, source)
-                if main_key:
-                    price_val = item.get("extracted_price")
-                    if price_val is None:
-                        price_str = item.get("price", "")
-                        price_clean = re.sub(r"[^\d.]", "", price_str)
-                        try:
-                            price_val = float(price_clean) if price_clean else 0.0
-                        except ValueError:
-                            price_val = 0.0
-                    original_link = unwrap_direct_url(item.get("link") or item.get("product_link", ""))
-                    main_offer_info = {
-                        "price": item.get("price", ""),
-                        "details_and_offers": [
-                            *(item.get("extensions") or []),
-                            str(item.get("delivery") or ""),
-                        ],
-                    }
-                    if not is_trustworthy_offer(main_offer_info, float(price_val or 0), None):
-                        main_key = None
-                        main_price = None  # not a safe yardstick for other stores
-                if main_key:
-                    offers_to_process.append({
-                        "store_key": main_key,
-                        "source": source,
-                        "price": float(price_val),
-                        "link": original_link,
-                    })
-
-                # 2. Additional store offers from immersive product details
-                if imm_info and imm_info.get("stores"):
-                    for s in imm_info["stores"]:
-                        s_name = s.get("name", "")
-                        s_key = detect_store_key(title, s_name)
-                        if s_key:
-                            s_link = unwrap_direct_url(s.get("link", ""))
-                            s_price = s.get("extracted_price")
-                            try:
-                                s_price_val = float(s_price) if s_price else 0.0
-                            except (ValueError, TypeError):
-                                s_price_val = 0.0
-                            if not is_trustworthy_offer(s, s_price_val, main_price):
-                                continue
-
-                            offers_to_process.append({
-                                "store_key": s_key,
-                                "source": s_name,
-                                "price": s_price_val,
-                                "link": s_link,
-                            })
-
-                # Image resolution for this item
-                image_url = ""
-                if imm_info and imm_info.get("thumbnails"):
-                    first_img = imm_info["thumbnails"][0]
-                    if isinstance(first_img, str) and first_img:
-                        image_url = first_img
-                    elif isinstance(first_img, dict) and first_img.get("link"):
-                        image_url = first_img["link"]
-
-                if not image_url:
-                    image_url = item.get("thumbnail", "") or item.get("serpapi_thumbnail", "") or ""
-
-                # Process all collected target store offers
-                for offer in offers_to_process:
-                    sk = offer["store_key"]
-                    pv = offer["price"]
-                    if pv <= 0:
-                        continue
-
-                    store_display = STORE_DISPLAY_NAMES.get(sk, offer["source"])
-                    cat_display = STORE_CATEGORIES.get(sk, "Marketplaces")
-
-                    dedup_key = f"{title.lower()}_{store_display}"
-                    if dedup_key in seen:
-                        continue
-
-                    # Only list offers that point at this product's own page on
-                    # the store, so Buy Now always opens the exact item. (Never
-                    # borrow another product's link from the same store.)
-                    off_link = offer["link"]
-                    if not (off_link and is_direct_product_url(off_link, sk)):
-                        continue
-                    product_link = off_link
-                    seen.add(dedup_key)
-
-                    price_display = f"₹{pv:,.2f}".rstrip('0').rstrip('.') if pv == int(pv) else f"₹{pv:,.2f}"
-                    img_final = image_url or get_default_image(sk)
-
-                    results.append({
-                        "title": title,
-                        "price": float(pv),
-                        "price_display": price_display,
-                        "store": store_display,
-                        "category": cat_display,
-                        "image": img_final,
-                        "link": product_link,
-                    })
-
-            if not results:
-                results = []
-            else:
-                await set_cached_search(f"{CACHE_VERSION}:{q}", results)
+        results = await find_products(q)
 
     # Filter by category if requested (`All` -> no filter)
     if category and isinstance(category, str) and category.lower() != "all":
