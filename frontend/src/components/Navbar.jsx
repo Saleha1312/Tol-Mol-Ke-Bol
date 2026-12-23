@@ -14,7 +14,12 @@ export default function Navbar() {
         <nav className="navbar">
             <div className="navbar-inner">
                 <Link to="/" className="navbar-brand">
-                    <img src="/favicon.png" alt="Tol Mol Ke Bol Logo" className="brand-logo" />
+                    <span className="brand-emblem">
+                        <img src="/favicon.png" alt="" className="brand-logo" />
+                    </span>
+                    <span className="brand-text">
+                        <span>Tol Mol</span> <span className="brand-text-accent">Ke Bol</span>
+                    </span>
                 </Link>
                 <div className="navbar-links">
                     {user ? (

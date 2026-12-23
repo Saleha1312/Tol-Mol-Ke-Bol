@@ -77,14 +77,39 @@ body {
     color: var(--primary);
 }
 
-.brand-logo {
-    height: 56px;
-    width: auto;
-    display: block;
+/* The logo image is a 1024px square, mostly blank. Show only the emblem
+   (scales and leaves); the name is real text beside it. */
+.brand-emblem {
+    position: relative;
+    flex-shrink: 0;
+    width: 67px;
+    height: 48px;
+    overflow: hidden;
     transition: var(--transition);
 }
 
-.navbar-brand:hover .brand-logo {
+.brand-logo {
+    position: absolute;
+    top: -28.6px;
+    left: -30px;
+    width: 127.3px;
+    height: 127.3px;
+    max-width: none;
+}
+
+.brand-text {
+    font-size: 1.6rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+    white-space: nowrap;
+}
+
+.brand-text-accent {
+    color: var(--accent-dark);
+}
+
+.navbar-brand:hover .brand-emblem {
     transform: scale(1.05);
 }
 
@@ -720,8 +745,36 @@ body {
         padding: 0.6rem 1rem;
     }
 
+    /* Name on two lines so it fits beside the buttons. */
     .brand-text {
-        font-size: 1.1rem;
+        font-size: 1.15rem;
+    }
+
+    .brand-text span {
+        display: block;
+    }
+
+    .navbar-brand {
+        flex-shrink: 0;
+    }
+
+    .navbar-links {
+        gap: 0.4rem;
+        min-width: 0;
+        margin-left: 0.5rem;
+    }
+
+    .navbar-greeting {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .navbar-links .btn-nav {
+        flex-shrink: 0;
+        padding: 0.5rem 0.7rem;
+        white-space: nowrap;
     }
 
     .hero-title {
