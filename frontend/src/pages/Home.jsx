@@ -93,9 +93,11 @@ export default function Home() {
                     <div className="hero-stores">
                         <span className="store-tag">Amazon</span>
                         <span className="store-tag">Flipkart</span>
-                        <span className="store-tag">BigBasket</span>
-                        <span className="store-tag">Blinkit</span>
-                        <span className="store-tag">Instamart</span>
+                        <span className="store-tag">Myntra</span>
+                        <span className="store-tag">AJIO</span>
+                        <span className="store-tag">Meesho</span>
+                        <span className="store-tag">Croma</span>
+                        <span className="store-tag">&amp; many more</span>
                     </div>
                 </div>
             </header>
