@@ -248,6 +248,15 @@ def is_trustworthy_offer(offer: dict, price: float, main_price: Any) -> bool:
     return True
 
 
+# Each product looked up costs one SerpAPI call, on top of the search itself.
+MAX_PRODUCT_LOOKUPS = 5
+
+
+def search_cache_key(query: str) -> str:
+    """Same key for "Boat  Airdopes" and "boat airdopes", to save SerpAPI calls."""
+    return f"{CACHE_VERSION}:{' '.join(query.lower().split())}"
+
+
 async def resolve_immersive_store_data(
     client: httpx.AsyncClient,
     items: List[dict],
@@ -257,7 +266,9 @@ async def resolve_immersive_store_data(
         tasks = []
         item_indices = []
 
-        for i, item in enumerate(items[:15]):  # Process top items for optimal speed
+        for i, item in enumerate(items):
+            if len(tasks) >= MAX_PRODUCT_LOOKUPS:
+                break
             token_url = item.get("serpapi_immersive_product_api")
             if token_url:
                 parsed = urlparse(token_url)
@@ -335,7 +346,7 @@ async def search_groceries(
     if not SERPAPI_KEY:
         results = []
     else:
-        cached_results = await get_cached_search(f"{CACHE_VERSION}:{q}")
+        cached_results = await get_cached_search(search_cache_key(q))
         if cached_results:
             results = cached_results
         else:
@@ -477,7 +488,7 @@ async def search_groceries(
             if not results:
                 results = []
             else:
-                await set_cached_search(f"{CACHE_VERSION}:{q}", results)
+                await set_cached_search(search_cache_key(q), results)
 
     # Filter by category if requested (`All` -> no filter)
     if category and isinstance(category, str) and category.lower() != "all":

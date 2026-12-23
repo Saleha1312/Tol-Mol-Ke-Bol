@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from supabase_client import get_client
 
 CACHE_TIMEOUT = 3.0  # seconds
-CACHE_TTL = timedelta(hours=1)  # prices change; don't serve old results
+CACHE_TTL = timedelta(hours=24)  # saves SerpAPI calls; prices can be up to a day old
 
 
 async def get_cached_search(query: str):

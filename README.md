@@ -60,7 +60,8 @@ User submits query
   → If cache miss: calls SerpAPI Google Shopping (gl=in, hl=en)
   → Filters results to partner stores, uses extracted_price for accurate pricing
   → Deduplicates by title + store, sorts cheapest first
-  → Caches results in search_cache
+  → Looks up store links for the top 5 products (about 6 SerpAPI calls per search)
+  → Caches results in search_cache for 24 hours
 ```
 
 SerpAPI returns `price` (display string) and `extracted_price` (float). The backend uses `extracted_price` for sorting and comparison.
